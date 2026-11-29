@@ -84,6 +84,23 @@ snow in the forecast the console says so instead of pretending it is dry.
 
 ![The console on a winter morning: storm warning, snow outlook, Snow Likely status](design/almanac/screenshots/winter.png)
 
+Tap a day in the outlook and its detail rises over the dimmed console. One
+sentence says what the day does and when. Below it are the rain total, the
+strongest gust and the high and low, then an hourly strip of the wind and rain
+lined up with the temperatures. Any weather alert for that day is listed with
+its hours marked above the strip, so the wind advisory below sits over the
+afternoon gusts. The line along the foot counts down 20 seconds and the plate
+closes itself; a touch on it starts the count again.
+
+![A windy, rainy Tuesday opened from the outlook: rain all day, heaviest noon to 4 PM, gusts to 38 mph, and a wind advisory from 10 AM to 6 PM](design/almanac/screenshots/day-detail.png)
+
+Today's plate starts with what your own station recorded since midnight, drawn
+solid, and continues with the forecast, drawn dotted. Its figures are the ones on
+the main screen: rain so far, the strongest gust and when it blew, and the low
+and high so far. Hours the station missed stay blank.
+
+![Today in the afternoon: rain recorded from 5 to 11 AM and a 36 mph gust at 7:31 AM, then a dry, calm forecast for the rest of the day](design/almanac/screenshots/day-detail-today.png)
+
 The classic six-panel console (the upstream default), for comparison:
 
 ![The classic six-panel console](design/almanac/screenshots/classic.png)
