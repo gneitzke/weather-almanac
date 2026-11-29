@@ -66,6 +66,12 @@ CARRY_SKIP = frozenset(('radar', 'alerts', 'alertCount', 'alertsAgeSec', 'alerts
                         'ts', 'time', 'date', 'obsTs', 'obsAgeSec', 'carried',
                         'updateAvailable', 'latestVersion', 'currentVersion', 'perf'))
 HISTORY_REFRESH_SEC = 120  # today's station record behind the day-detail plate: re-read at most this often
+# The parser rebuilds api_data[device] on every accepted obs_st, on its own
+# thread, and sets '24Hrs' again only once its blocking REST call returns (or
+# leaves None when it fails). A tick landing in that window sees no payload.
+# That is not a change in the record: hold the last good one while its newest
+# row is this recent (the barograph's series likewise).
+HISTORY_HOLD_SEC = 600
 RAIN_START_HOLD_SEC = 300  # evt_precip shows 'Rain Starting' until the next obs_st, never longer than this
 
 FC_STALE_SEC           = 86400 # seconds (24 h) without a successful forecast fetch -> fcStale (band hides)
@@ -312,6 +318,7 @@ class AlmanacEmitter:
         # don't re-parse the 1440-point REST payload on every 2 s emit tick)
         self._baro_series_cache = []
         self._baro_series_t     = 0.0
+        self._baro_good_at      = 0.0     # when the cache last came from a good payload
         # rolling rain-rate window: the Tempest's haptic sensor reports drizzle
         # as an occasional 0.01 in minute with zeros between, so the raw
         # per-minute rate flickers 0 <-> trace and the gauge went dry mid-drizzle
@@ -505,7 +512,7 @@ class AlmanacEmitter:
             # the band's amount, chance and gust from the same hours the plate
             # draws, over the true calendar day (Open-Meteo's daily figures are
             # an hour off: see daily_from_hourly)
-            days = almanac_day_detail.daily_from_hourly(days, detail, tz)
+            days = almanac_day_detail.daily_from_hourly(days, detail, tz, 'in' if precip_unit == 'inch' else 'mm')
             if days:
                 self._fc_result = _FcResult(days, hours, time.time(), detail)
         except Exception as error:                                        # noqa: BLE001
@@ -1287,8 +1294,20 @@ class AlmanacEmitter:
         HISTORY_REFRESH_SEC and only when the parser has a newer payload, never
         on the 2 s tick. None when there is no record to show: REST services
         off ([System] rest_api), no Tempest (an AIR + SKY station's 24 h history
-        is temperature-only, so its plate keeps the forecast-only today), or a
-        failed or malformed fetch. Never raises. """
+        is temperature-only, so its plate keeps the forecast-only today), or no
+        good payload for HISTORY_HOLD_SEC.
+
+        A missing, failed or malformed payload does not drop a recent record:
+        the parser clears the device's api_data on every obs_st and sets
+        '24Hrs' again only after its REST call, on another thread, so the 2 s
+        tick regularly lands in between. Dropping the record there flipped
+        fcDetailRev to a record-less revision and straight back (the plate
+        re-fetched and redrew a minute apart, live on the Pi 4, 2026-11-29).
+        Never raises. """
+        def held():
+            last = self._hist and self._hist['stamp'][1]
+            return self._hist if last is not None and now - last <= HISTORY_HOLD_SEC else None
+
         response = None
         try:
             if not int(_cfg(config, 'System', 'rest_api') or 0):
@@ -1302,23 +1321,25 @@ class AlmanacEmitter:
                     response = blob['24Hrs']
                     break
             if response is None:
-                return None
+                return held()
             if response is self._hist_key or (self._hist is not None and now - self._hist_at < HISTORY_REFRESH_SEC):
-                return self._hist
+                return held()
             rows = (response.json() or {}).get('obs')
             if not isinstance(rows, list):
                 raise ValueError('24 h history has no obs list')
             last = max((r[0] for r in rows if isinstance(r, list) and r and isinstance(r[0], (int, float))), default=None)
+            if last is None:
+                raise ValueError('24 h history has no timed rows')
             self._hist = {'rows': rows, 'nc_rain': bool(int(_cfg(config, 'System', 'nc_rain') or 0)),
-                          'stamp': [len(rows), last]} if last is not None else None
+                          'stamp': [len(rows), last]}
             self._hist_key, self._hist_at, self._hist_warned = response, now, False
         except Exception as error:                                       # noqa: BLE001
             if not self._hist_warned:
                 Logger.warning(f'almanac_emit: station history unavailable - {error}')
                 self._hist_warned = True
-            self._hist = None
             if response is not None:       # a bad payload is read once, not on every tick until the next one
                 self._hist_key, self._hist_at = response, now
+            return held()
         return self._hist
 
     def _write_atomic(self, payload):
@@ -1394,8 +1415,14 @@ class AlmanacEmitter:
                 Logger.warning(f'almanac_emit: barograph series unavailable - {error}')
                 self._baro_warned = True         # one line per outage, not one per refresh
             series = []
+        if not series and self._baro_series_cache and now - self._baro_good_at <= HISTORY_HOLD_SEC:
+            # no payload this tick (the parser is between clearing api_data and
+            # its REST call returning): the trace has not changed, keep it and
+            # look again next tick rather than hiding the barograph for one
+            return self._baro_series_cache
         if series:
             self._baro_warned = False
+            self._baro_good_at = now
         self._baro_series_cache = series
         self._baro_series_t     = now
         return series

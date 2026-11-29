@@ -3219,17 +3219,44 @@
     if (box.style.bottom !== bottom) box.style.bottom = bottom;
   }
 
-  function ddDraw() {
-    var data = lastData || {}, row = ddRow(data, dd.date);
-    if (!row) { ddClose(); return; }
+  /* The doc the plate may draw from: the one wx.json names, or, while a newer
+     revision of the SAME fetch is loading (or failed to load), the one on
+     screen. Revisions of one fetch differ only in today's record and the
+     hour's words; showing a loading frame for a day the plate can already
+     draw was the flash the owner saw (2026-11-29). A different fetch never
+     stands in for the named one. */
+  function ddDocFor(rev) {
+    if (!rev || !dd.doc) return null;
+    if (ddValidDoc(dd.doc, rev)) return dd.doc;
+    var sameFetch = String(rev).split("-")[0] === String(dd.doc.fetchedTs);
+    return sameFetch && Array.isArray(dd.doc.days) && dd.doc.version === 1 ? dd.doc : null;
+  }
+  /* What the open day shows, and a key over exactly that: the plate redraws
+     only when the key changes, never because the file revision did */
+  function ddContent(data) {
+    var row = ddRow(data, dd.date);
+    if (!row) return null;
+    var rev = data.fcDetailRev, doc = ddDocFor(rev);
+    var day = doc ? ddDayOf(doc, dd.date) : null;
+    var loading = !doc && !!rev && dd.fetching === rev;
+    var nowTs = isNum(data.ts) ? data.ts : Date.now() / 1000;
+    var today = !!row.today;
+    var key = JSON.stringify([dd.date, row, day, !!doc, loading,
+      isNum(data.fcAgeSec) ? Math.floor(data.fcAgeSec / 3600) : null, data.rainUnit, data.windUnit,
+      today ? [data.rainToday, data.windMax, data.obsHigh, data.obsHighTime, data.obsLow, data.obsLowTime,
+               Math.floor(nowTs / 300)] : null,      /* today's now-line moves in 5-minute steps */
+      ddDayAlerts(data, dd.date), !!data.alertsStale, data.alertsAsOf, $("outlook").offsetTop]);
+    return { row: row, doc: doc, day: day, docOk: !!doc, loading: loading, nowTs: nowTs, key: key };
+  }
+  function ddDraw(force) {
+    var data = lastData || {}, c = ddContent(data);
+    if (!c) { ddClose(); return; }
     ddPlace();
-    var rev = data.fcDetailRev, docOk = !!rev && ddValidDoc(dd.doc, rev);
-    var day = docOk ? ddDayOf(dd.doc, dd.date) : null;
-    var loading = !docOk && !!rev && dd.fetching === rev;
+    if (!force && c.key === dd.drawKey) return;      /* nothing the open day shows has changed */
+    dd.drawKey = c.key;
+    var row = c.row, day = c.day, docOk = c.docOk, loading = c.loading, nowTs = c.nowTs;
     var today = !!row.today, parts = ddDateParts(row.date) || { weekday: row.day, label: "" };
     var inches = ddInches(data), windLabel = day ? day.facts.wind.unit : ddWindLabel(data.windUnit);
-    var nowTs = isNum(data.ts) ? data.ts : Date.now() / 1000;
-    dd.drawKey = ddKey(data);
 
     $("dd-day").textContent = today ? "Today" : parts.weekday;
     $("dd-date").textContent = today ? parts.weekday + " " + parts.label : parts.label;
@@ -3297,14 +3324,6 @@
              " to " + Math.round(data.obsHigh) + "°" + (data.obsHighTime ? " at " + data.obsHighTime : "");
     return day ? day.facts.temp.note : "high and low only";
   }
-  function ddKey(data) {
-    return JSON.stringify([dd.date, ddRow(data, dd.date), data.fcDetailRev, dd.doc && dd.doc.rev, dd.fetching,
-      isNum(data.fcAgeSec) ? Math.floor(data.fcAgeSec / 3600) : null, data.rainToday, data.rainUnit, data.windUnit,
-      data.windMax, data.obsHigh, data.obsHighTime, data.obsLow, data.obsLowTime,
-      ddDayAlerts(data, dd.date), !!data.alertsStale, data.alertsAsOf,
-      $("outlook").offsetTop]);
-  }
-
   function ddFetch() {
     var data = lastData || {}, rev = data.fcDetailRev;
     if (!rev || ddValidDoc(dd.doc, rev) || dd.fetching === rev) return;
@@ -3360,7 +3379,7 @@
     box.hidden = false; scrim.hidden = false;
     ddSyncBand();
     ddFetch();
-    ddDraw();
+    ddDraw(true);
     void box.offsetWidth;                 /* commit the start pose, then ease in */
     box.classList.add("on"); scrim.classList.add("on");
     ddRestart();
@@ -3372,7 +3391,7 @@
     dd.date = date;
     ddSyncBand();
     ddFetch();
-    ddDraw();
+    ddDraw(true);
     ddRestart();
   }
   function ddClose() {
@@ -3409,7 +3428,7 @@
       data.alertSpans.forEach(function (a) { ddAlertRefs(a).forEach(function (r) { dd.seen[r] = 1; }); });
     }
     ddFetch();
-    if (ddKey(data) !== dd.drawKey) ddDraw();
+    ddDraw();                                   /* draws only if the open day's content changed */
   }
   function ddBandTap(od) {
     var date = od && od.getAttribute("data-date");

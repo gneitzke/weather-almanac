@@ -162,7 +162,7 @@ def parse(om, tz):
 
 
 # ---------------------------------------------------------------- the band, from the same hours
-def daily_from_hourly(rows, parsed, tz):
+def daily_from_hourly(rows, parsed, tz, precip_unit='in'):
     """ The band's rain amount, chance and gust over the station's true
     calendar day, from the same hourly intervals the plate draws.
 
@@ -172,8 +172,12 @@ def daily_from_hourly(rows, parsed, tz):
     hour BEFORE their stamp, so the daily figure covers 23:00 the evening
     before to 23:00, and a shower in the day's last hour lands on the next
     day: the band and the plate's bars disagreed. Here the day owns the hours
-    ending 01:00..24:00 (23 or 25 on a DST day). Each field falls back to
-    Open-Meteo's own daily value when its hours are incomplete. The high and
+    ending 01:00..24:00 (23 or 25 on a DST day). The condition code comes
+    from the same hours on evidence (day_code), so the band's glyph, the
+    plate's header and the tomorrow hint name the day the plate draws.
+    precip_unit: the unit the forecast was fetched in ('in' or 'mm'), for
+    what counts as measurable. Each field falls back to Open-Meteo's own
+    daily value when its hours are incomplete. The high and
     low (instants) are untouched, and so is today's WeatherFlow unification,
     which runs after this. Returns new row dicts; never raises. """
     if not parsed or tz is None:
@@ -192,10 +196,60 @@ def daily_from_hourly(rows, parsed, tz):
                 row['pp'] = int(round(max(h[3] for h in intv)))
             if whole and all(h[5] is not None for h in intv):
                 row['gust'] = int(round(max(h[5] for h in intv)))       # km/h, the band's fixed unit
+            if whole and all(h[7] is not None and h[2] is not None for h in intv):
+                code = day_code(intv, parsed[1].get(row['date']), PRECIP_FLOOR[precip_unit])
+                if code is not None:
+                    row['code'] = code
         except Exception:                                             # noqa: BLE001
             pass
         out.append(row)
     return out
+
+
+WET_CODES = frozenset(range(51, 68)) | frozenset(range(71, 78)) | frozenset((80, 81, 82, 85, 86))
+SKY_CODES = (0, 1, 2, 3, 45, 48)
+
+
+def day_code(intv, sun, floor):
+    """ The day's WMO condition code from its own hours (stamps ending
+    01:00..24:00), on evidence: a wet code (drizzle, rain, freezing, snow,
+    showers) only where its hour carries a measurable amount in the console's
+    unit; a thunderstorm code where its hour or a neighbouring one does (a
+    storm's rain may land an hour either side of the code); the most severe
+    such code wins, as Open-Meteo's daily code does. Without one, the sky:
+    the most frequent of 0-3, 45, 48 over the daylight hours (sunrise to
+    sunset, else 08:00-17:00), any code without measurable rain counting as
+    overcast, the cloudier on a tie.
+
+    Open-Meteo's daily code is the most severe HOURLY code over the stamps
+    00:00..23:00, whatever the amount, so a trace of drizzle stamped 00:00
+    (the previous evening's last hour) named a dry day "Rain" (Wed 2 Dec 2026,
+    live: code 51, 0.004 in, the plate dry). Returns None when it cannot tell. """
+    if not intv:
+        return None
+    wet = [h[2] >= floor - 1e-9 for h in intv]
+    found = []
+    for i, h in enumerate(intv):
+        code = int(h[7])
+        if code >= STORM_MIN:
+            if any(wet[j] for j in (i - 1, i, i + 1) if 0 <= j < len(intv)):
+                found.append(code)
+        elif code in WET_CODES and wet[i]:
+            found.append(code)
+    if found:
+        return max(found)
+    if sun and sun[0] and sun[1]:
+        light = [h for h in intv if sun[0] < h[0] <= sun[1] + 3600]
+    else:
+        light = []
+    if not light:
+        light = intv[8:17] if len(intv) >= 17 else intv
+    counts = {}
+    for h in light:
+        c = int(h[7])
+        c = c if c in SKY_CODES else 3
+        counts[c] = counts.get(c, 0) + 1
+    return max(counts, key=lambda c: (counts[c], SKY_CODES.index(c)))
 
 
 # ---------------------------------------------------------------- the clock

@@ -68,11 +68,15 @@ WEEK = [
     # a brief drizzle mid-afternoon
     dict(code=51, T=_diurnal(37, 44), W=[5] * 24, G=[9] * 13 + [11, 11] + [9] * 9, D=[300] * 24, C=[3] * 14 + [51] + [3] * 9,
          P=[0] * 14 + [.02] + [0] * 9, POP=[10] * 12 + [40, 55, 61, 40] + [10] * 8),
-    # light rain from mid-morning to late afternoon
-    dict(code=61, T=_diurnal(40, 45), W=[7] * 24, G=[12] * 9 + [14] * 9 + [12] * 6, D=[190] * 24, C=[3] * 9 + [61] * 8 + [3] * 7,
-         P=[0] * 9 + [.01, .02, .02, .02, .02, .02, .01, .01] + [0] * 7, POP=[20] * 9 + [55, 66, 66, 66, 66, 60, 50, 40] + [20] * 7),
-    # cold, clear, calm
-    dict(code=3, T=_diurnal(34, 48), W=[3] * 24, G=[5] * 24, D=[20] * 24, C=[3] * 24, P=[0] * 24, POP=[11] * 24),
+    # light rain from mid-morning to late afternoon, ending in a trace of drizzle at midnight
+    dict(code=61, T=_diurnal(40, 45), W=[7] * 24, G=[12] * 9 + [14] * 9 + [12] * 6, D=[190] * 24,
+         C=[3] * 9 + [61] * 8 + [3] * 6 + [51],
+         P=[0] * 9 + [.01, .02, .02, .02, .02, .02, .01, .01] + [0] * 6 + [.004],
+         POP=[20] * 9 + [55, 66, 66, 66, 66, 60, 50, 40] + [20] * 7),
+    # the trace day (Wed 2 Dec 2026 on the Pi 4): drizzle too slight to measure
+    # around midnight, then a cold, calm, overcast day. Open-Meteo calls it code 51
+    dict(code=3, T=_diurnal(34, 48), W=[3] * 24, G=[5] * 24, D=[20] * 24, C=[51] + [3] * 23,
+         P=[.004] + [0] * 23, POP=[11] * 22 + [52, 52]),
     # spare eighth day (supplies the seventh day's 24:00 slot)
     dict(code=3, T=_diurnal(35, 47), W=[4] * 24, G=[6] * 24, D=[30] * 24, C=[2] * 24, P=[0] * 24, POP=[5] * 24),
 ]
@@ -103,14 +107,16 @@ def response(start, tz, days=None, rain_unit='in'):
         hourly['wind_speed_10m'].append(day['W'][h])
         hourly['wind_gusts_10m'].append(prev['G'][prev_h] if prev else day['G'][0])
         hourly['wind_direction_10m'].append(day['D'][h])
-        hourly['weather_code'].append(day['C'][h])
+        # the code travels with the preceding hour's precipitation, as Open-Meteo
+        # sends it (Wed 2 Dec 2026: code 51 and 0.004 in, both stamped 00:00)
+        hourly['weather_code'].append(prev['C'][prev_h] if prev else day['C'][0])
     daily = {k: [] for k in ('time', 'weather_code', 'temperature_2m_max', 'temperature_2m_min',
                              'precipitation_sum', 'precipitation_probability_max', 'wind_gusts_10m_max',
                              'sunrise', 'sunset')}
     for d, day in enumerate(days):
         date = (start + timedelta(days=d)).isoformat()
         daily['time'].append(date)
-        daily['weather_code'].append(day['code'])
+        daily['weather_code'].append(max(hourly['weather_code'][k] for k in range(d * 24, d * 24 + 24)))
         daily['temperature_2m_max'].append(max(day['T']))
         daily['temperature_2m_min'].append(min(day['T']))
         # as the live API does (verified 2026-11-28): the daily aggregates run
@@ -126,7 +132,7 @@ def response(start, tz, days=None, rain_unit='in'):
     return {'utc_offset_seconds': offset, 'timezone': tz.zone, 'hourly': hourly, 'daily': daily}
 
 
-def band_rows(om, today_iso, hi_lo_today=None, tz=None):
+def band_rows(om, today_iso, hi_lo_today=None, tz=None, rain_unit='in'):
     """ The band's rows as the emitter publishes them (AlmanacEmitter.
     _fc_daily_from, almanac_day_detail.daily_from_hourly, then
     _fc_daily_current and _unify_today), for callers that cannot import the
@@ -144,7 +150,7 @@ def band_rows(om, today_iso, hi_lo_today=None, tz=None):
                      'code': d['weather_code'][i], 'pp': int(round(d['precipitation_probability_max'][i])),
                      'qpf': round(d['precipitation_sum'][i], 2), 'gust': int(round(d['wind_gusts_10m_max'][i])),
                      'today': t == today_iso})
-    rows = dd.daily_from_hourly(rows, dd.parse(om, tz), tz)
+    rows = dd.daily_from_hourly(rows, dd.parse(om, tz), tz, rain_unit)
     if hi_lo_today:
         for r in rows:
             if r['today']:

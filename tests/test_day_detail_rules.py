@@ -364,3 +364,81 @@ def test_a_25_hour_day_sums_25_hours():
     hours = [h for h in dd.parse(om, TZ)[0] if s < h[0] <= e]
     assert len(hours) == 25                          # the real local day, not 24 fixed-offset stamps
     assert nov1['qpf'] == round(sum(h[2] for h in hours), 2) == 0.24
+
+
+# ---------------------------------------------------------------- the day's condition, on evidence
+def _coded(changes, codes_daily=None, unit='in'):
+    """ Three plain days and a spare from START; `changes` sets hourly
+    (stamp index -> (code, precip in the unit)) exactly as Open-Meteo stamps
+    them: index 24 is 00:00 on the second day, the hour BEFORE it. """
+    om = wk.response(START, TZ, days=[_plain(i) for i in range(4)], rain_unit=unit)
+    for k, (code, p) in changes.items():
+        om['hourly']['weather_code'][k] = code
+        om['hourly']['precipitation'][k] = p
+    for d in range(4):                      # Open-Meteo's own daily code: the worst stamp 00:00..23:00
+        om['daily']['weather_code'][d] = max(om['hourly']['weather_code'][d * 24:d * 24 + 24])
+    return om, wk.band_rows(om, START.isoformat(), rain_unit=unit)
+
+
+def test_a_trace_of_drizzle_stamped_midnight_is_not_a_rain_day():
+    """ Wed 2 Dec 2026 on the Pi 4: code 51 and 0.004 in stamped 00:00 (the
+    evening before) made Open-Meteo's daily code 51, the band and the plate's
+    header said Rain, the plate drew none. """
+    om, rows = _coded({24: (51, 0.004), 25: (51, 0.004)})
+    assert om['daily']['weather_code'][1] == 51                     # what the API says
+    assert rows[1]['code'] == 3 and rows[0]['code'] == 3             # what the hours say: overcast, both days
+    assert E_tomorrow(rows) is None                                  # and no "Rain tomorrow" either
+
+
+def E_tomorrow(rows):
+    import tests.conftest  # noqa: F401
+    from lib.almanac_emit import AlmanacEmitter
+    return AlmanacEmitter._tomorrow_hint(rows)
+
+
+def test_drizzle_in_measurable_hours_is_drizzle():
+    om, rows = _coded({k: (53, 0.02) for k in range(34, 40)})
+    assert rows[1]['code'] == 53
+    assert E_tomorrow(rows) == 'Rain tomorrow'
+
+
+def test_a_storm_with_real_rain_is_a_storm_and_a_dry_storm_code_is_not():
+    om, rows = _coded({40: (95, 0.15), 41: (95, 0.0), 42: (61, 0.03)})
+    assert rows[1]['code'] == 95
+    om, rows = _coded({40: (95, 0.0), 41: (3, 0.0)})
+    assert rows[1]['code'] == 3
+    om, rows = _coded({40: (95, 0.0), 41: (61, 0.05)})               # its rain stamped the hour after
+    assert rows[1]['code'] == 95
+
+
+def test_a_snow_day_is_snow():
+    om, rows = _coded({k: (73, 0.04) for k in range(30, 44)})
+    assert rows[1]['code'] == 73
+
+
+def test_a_dry_cloudy_day_and_a_fair_one():
+    om, rows = _coded({})
+    assert rows[1]['code'] == 3
+    om, rows = _coded({k: (1, 0.0) for k in range(24, 49)})
+    assert rows[1]['code'] == 1
+
+
+def test_metric_rain_judges_measurable_in_millimetres():
+    om, rows = _coded({k: (51, 0.06) for k in range(34, 40)}, unit='mm')    # under 0.1 mm an hour
+    assert rows[1]['code'] == 3
+    om, rows = _coded({k: (51, 0.2) for k in range(34, 40)}, unit='mm')
+    assert rows[1]['code'] == 51
+
+
+def test_incomplete_codes_keep_the_daily_code():
+    om, _ = _coded({24: (51, 0.004)})
+    om['hourly']['weather_code'][30] = None
+    rows = wk.band_rows(om, START.isoformat())
+    assert rows[1]['code'] == 51 and rows[0]['code'] == 3
+
+
+def test_the_plate_and_the_band_agree_on_a_trace_day():
+    om, rows = _coded({24: (51, 0.004), 25: (51, 0.004)})
+    doc = dd.build(rows, dd.parse(om, TZ), TZ, '12 hr', UNITS, _at(2026, 11, 27, 22), 0)
+    sun = _day(doc, '2026-11-29')
+    assert rows[1]['code'] == 3 and not sun['lede'].startswith(('Rain', 'A brief'))

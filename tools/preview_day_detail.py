@@ -126,7 +126,7 @@ class Sample:
         local = datetime.fromtimestamp(now, TZ)
         today_iso = local.date().isoformat()
         midnight = TZ.localize(datetime(local.year, local.month, local.day))
-        rows = week.band_rows(self.om, today_iso, hi_lo_today=(36, 48), tz=TZ)
+        rows = week.band_rows(self.om, today_iso, hi_lo_today=(36, 48), tz=TZ, rain_unit=self.units['precip'])
         # the station record, re-read as the engine does: at most every 120 s
         if not self.args.no_history and now - self.history_at >= 120:
             obs = week.station_rows(self.start, TZ, now, gaps=[(2, 4)] if self.args.gap else ())

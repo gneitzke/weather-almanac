@@ -36,7 +36,8 @@ class Feed:
         self.om = wk.response(local.date(), TZ)
         self.rows = wk.band_rows(self.om, self.today, (36, 48))
         self.fetched = int(now) - 1500
-        self.rev = 'r-' + str(self.fetched)
+        self.rev = f'{self.fetched}-2026112914-a1b2c3d4'          # the engine's form: fetch-hour-hash
+        self.forecast_delay = 0.0
         self.doc = dd.build(self.rows, dd.parse(self.om, TZ), TZ, '12 hr', UNITS, now, self.fetched)
         self.doc['rev'] = self.rev
         self.alerts, self.forecast_status, self.forecast_body = [], 200, None
@@ -52,6 +53,8 @@ class Feed:
 
     def forecast(self):
         self.forecast_hits += 1
+        if self.forecast_delay:
+            time.sleep(self.forecast_delay)
         body = self.forecast_body if self.forecast_body is not None else json.dumps(self.doc)
         return self.forecast_status, body
 
@@ -380,6 +383,94 @@ def test_the_days_alerts_and_what_counts_as_a_new_one(browser):  # noqa: F811
 
         feed.spans = feed.spans + [span(['m9'], 'Tue 4 AM to 4 PM', event='High Wind Warning', days=(_date(feed, 3),))]
         _until(page, '!dd.open')                                     # a new alert, even for another day
+        assert not errors
+    finally:
+        ctx.close()
+
+
+WATCH = '''(() => {
+  window.__writes = []; window.__loading = 0;
+  const note = (what) => {
+    const strip = document.querySelector(".dd-strip");
+    if (strip && !strip.querySelector("svg")) window.__loading++;      // a strip with nothing drawn in it
+    window.__writes.push([what, performance.now()]);
+  };
+  new MutationObserver(() => note("body")).observe(document.getElementById("dd-body"), { childList: true });
+  new MutationObserver(() => note("cond")).observe(document.getElementById("dd-cond"), { childList: true });
+})()'''
+
+
+def _revise(feed, tag, doc=None):
+    feed.forecast_body = None
+    feed.doc = json.loads(json.dumps(doc if doc is not None else feed.doc))
+    feed.rev = f'{feed.fetched}-2026112914-{tag}'
+    feed.doc['rev'] = feed.rev
+
+
+def test_revisions_that_do_not_change_the_open_day_never_redraw_it(browser):  # noqa: F811
+    """ Live on the Pi 4 the revision changed every minute or two (and flipped
+    back), and each change rebuilt the plate twice, the first time as an empty
+    loading strip: the owner's flash. A revision only redraws the day it
+    changes, once, and never through a loading frame. """
+    feed = Feed()
+    feed.forecast_delay = 0.3                                    # a loading window wide enough to be caught
+    first = json.loads(json.dumps(feed.doc))
+    ctx, page, errors = _open(browser, feed)
+    try:
+        wed = _date(feed, 4)
+        _tap_day(page, wed)
+        _until(page, 'dd.open && !!document.querySelector("#dd-strip svg")')
+        page.evaluate(WATCH)
+        t0 = page.evaluate('dd.t0')
+        for tag in ('d0b6fd86', 'f4936125', 'd0b6fd86', '90b66314'):   # including the flip back
+            _revise(feed, tag, first)
+            _until(page, f'dd.doc && dd.doc.rev === "{feed.rev}"')
+            page.evaluate('dd.t0 = performance.now()')               # hold the plate open across the run
+        assert page.evaluate('window.__writes') == [] and page.evaluate('window.__loading') == 0
+
+        changed = json.loads(json.dumps(first))
+        day = next(d for d in changed['days'] if d['date'] == wed)
+        day['lede'] = 'Showers return in the evening.'
+        _revise(feed, 'c4a9e001', changed)
+        _until(page, 'document.querySelector(".dd-lede").textContent === "Showers return in the evening."')
+        page.wait_for_timeout(2500)                                 # another poll: no second draw
+        writes = page.evaluate('window.__writes')
+        assert [w[0] for w in writes].count('body') == 1, writes
+        assert page.evaluate('window.__loading') == 0
+        assert page.evaluate('dd.open') and not errors
+    finally:
+        ctx.close()
+
+
+def test_todays_plate_follows_its_record_without_a_loading_frame(browser):  # noqa: F811
+    feed = Feed()
+    feed.forecast_delay = 0.3
+    now = time.time()
+    local = datetime.fromtimestamp(now, TZ)
+    rows = wk.station_rows(local.date(), TZ, now - 600)
+
+    def doc_with(record_rows):
+        hist = {'rows': record_rows, 'nc_rain': False, 'stamp': [len(record_rows), record_rows[-1][0]]}
+        d = dd.build(feed.rows, dd.parse(feed.om, TZ), TZ, '12 hr', UNITS, now, feed.fetched, hist)
+        return d
+
+    _revise(feed, 'aaaa0001', doc_with(rows))
+    ctx, page, errors = _open(browser, feed)
+    try:
+        _tap_day(page, feed.today)
+        _until(page, 'dd.open && !!document.querySelector("#dd-strip svg")')
+        page.evaluate(WATCH)
+        t0 = page.evaluate('dd.t0')
+        _revise(feed, 'aaaa0002', doc_with(rows))                    # same record, new revision
+        _until(page, f'dd.doc && dd.doc.rev === "{feed.rev}"')
+        assert page.evaluate('window.__writes') == []
+        newer = wk.station_rows(local.date(), TZ, now)              # the record refreshed
+        _revise(feed, 'aaaa0003', doc_with(newer))
+        _until(page, f'dd.doc && dd.doc.rev === "{feed.rev}" && window.__writes.length > 0')
+        page.wait_for_timeout(500)
+        assert [w[0] for w in page.evaluate('window.__writes')].count('body') == 1
+        assert page.evaluate('window.__loading') == 0
+        assert page.evaluate('dd.t0') == t0                          # redrawn, never restarted
         assert not errors
     finally:
         ctx.close()

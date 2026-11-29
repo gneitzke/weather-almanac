@@ -276,3 +276,45 @@ def test_no_usable_record_keeps_the_forecast_only_today(make_emitter, monkeypatc
     emitter._build_payload()
     today = _today(emitter)
     assert today['obs'] is None and today['lede'].endswith('for the rest of today.')
+
+
+# ---------------------------------------------------------------- the parser's window
+def test_the_parsers_rebuild_window_does_not_flip_the_revision(make_emitter, monkeypatch):
+    """ Live on the Pi 4 (2026-11-29) fcDetailRev went X -> Y -> X a minute
+    apart, the open plate re-fetching and redrawing each time. The parser
+    replaces api_data[device] with a fresh dict on every obs_st (its own
+    thread) and sets '24Hrs' again only when its REST call returns; a tick in
+    between saw no record, so today's plate lost it and got it back. """
+    emitter, response = _with_history(make_emitter, monkeypatch)
+    revs = [emitter._build_payload()['fcDetailRev']]
+    api = emitter.app.obsParser.api_data
+    api['111'] = {'flagAPI': 0}                                   # the parser's fresh dict, fetch in flight
+    revs.append(emitter._build_payload()['fcDetailRev'])
+    api['111'] = {'flagAPI': 0, '24Hrs': None}                    # ... and the fetch failed
+    revs.append(emitter._build_payload()['fcDetailRev'])
+    api['111'] = {'flagAPI': 0, '24Hrs': response}                # ... back
+    revs.append(emitter._build_payload()['fcDetailRev'])
+    assert len(set(revs)) == 1
+    assert _today(emitter)['obs'] is not None
+
+
+def test_a_record_is_not_held_forever(make_emitter, monkeypatch):
+    emitter, _ = _with_history(make_emitter, monkeypatch)
+    emitter._build_payload()
+    emitter.app.obsParser.api_data['111'] = {'flagAPI': 0}
+    real = time.time
+    monkeypatch.setattr(ae.time, 'time', lambda: real() + ae.HISTORY_HOLD_SEC + 120)
+    emitter._build_payload()
+    assert _today(emitter)['obs'] is None
+
+
+def test_the_barograph_is_held_across_the_same_window(make_emitter, monkeypatch):
+    from lib import derived_variables as derive
+    emitter, response = _with_history(make_emitter, monkeypatch)
+    del emitter._baro_series                                     # the real one this time
+    monkeypatch.setattr(derive, 'SLP', lambda p, device, config: [p[0], 'mb'], raising=False)
+    series = emitter._baro_series()
+    assert series
+    emitter._baro_series_t = 0.0                                 # due for a re-read
+    emitter.app.obsParser.api_data['111'] = {'flagAPI': 0}
+    assert emitter._baro_series() == series                      # not [] for a tick

@@ -50,6 +50,14 @@ the HTML shows an em-dash for null. Emitter converts from the app's
   // Open-Meteo's own daily figures aggregate the stamps 00:00..23:00, an hour
   // early (verified against the live API 2026-11-28); they remain the fallback
   // for a field whose hours are incomplete.
+  // code comes from the same hours on evidence (almanac_day_detail.day_code):
+  // a wet code only where its hour has a measurable amount in the rain unit,
+  // a thunderstorm code where its hour or a neighbouring one does, the most
+  // severe such code winning; otherwise the most frequent sky code over the
+  // daylight hours. Open-Meteo's daily code is the worst hourly code over the
+  // stamps 00:00..23:00 whatever the amount, so a trace of drizzle stamped
+  // 00:00 (the previous evening) named a dry day "Rain" (live, 2026-12-02).
+  // The band glyph, the plate header and conditionsNote follow this code.
   // qpf is the day's expected precipitation in rainUnit (Open-Meteo is asked
   // for inch when the station is configured in inches, mm otherwise); null
   // when unknown. The band prints it after the chance and hides it below
@@ -238,8 +246,14 @@ history `app.obsParser.api_data[<Tempest>]['24Hrs']` (`weatherflow_api.last_24h`
 the 24 h ending at the latest `obs_st`, re-fetched by the parser with every
 `obs_st`; no request of its own). The emitter re-reads it at most every 120 s
 (`HISTORY_REFRESH_SEC`) and only when the parser holds a newer payload, never on
-the 2 s tick; each refresh changes `fcDetailRev`, so an open plate redraws in
-place. Columns as the core reads them (Tempest `obs_st`, SI): time [0], wind
+the 2 s tick. The parser clears the device's `api_data` on every `obs_st` (its
+own thread) and sets `24Hrs` again only after its REST call returns; a tick in
+that gap, or a failed fetch, keeps the last good record while its newest row is
+under `HISTORY_HOLD_SEC` (600 s) old (the barograph's series likewise), so the
+revision never flips to a record-less one and back. A refresh changes
+`fcDetailRev`; the page redraws an open plate only when what that day shows
+changed, keeps the doc on screen while a newer revision of the same fetch
+loads, and never shows a loading frame for a day it can already draw. Columns as the core reads them (Tempest `obs_st`, SI): time [0], wind
 average [2] and gust [3] m/s, direction [4], temperature [7] °C, rain [12] mm, or
 [19] (Rain Check) when `[System] nc_rain` is set; the bucket size comes from the
 rows' report interval [17] (one minute for `bucket=a`), not an assumption.
