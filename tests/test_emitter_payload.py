@@ -341,6 +341,31 @@ def test_today_row_takes_the_hero_hi_lo():
     assert r['lo'] <= r['hi']
 
 
+def test_today_range_never_trails_what_the_station_measured():
+    from lib.almanac_emit import AlmanacEmitter
+    r = AlmanacEmitter._today_range
+    assert r(36.0, 48.0, 37.0, 49.0) == (36.0, 49.0)      # warmer than forecast: the high lifts
+    assert r(36.0, 48.0, 34.5, 45.0) == (34.5, 48.0)      # colder than forecast: the low drops
+    assert r(36.0, 48.0, 40.0, 46.0) == (36.0, 48.0)      # inside the forecast: unchanged
+    assert r(None, None, 37.0, 49.0) == (37.0, 49.0)      # no forecast yet: the measured range
+    assert r(36.0, 48.0, None, None) == (36.0, 48.0)      # no readings yet: the forecast
+    assert r(None, None, None, None) == (None, None)
+
+
+def test_payload_high_and_band_agree_with_the_observed_high(make_emitter):
+    """ The live case: WeatherFlow forecast a 48° high, the station had
+    already reached 49°. The hero, the band's TODAY row and the plate (which
+    holds its hourly temperatures inside that row) must all say 49°. """
+    s = scn.calm_night()
+    s['Met'].update({'highTemp': ['48', '°F'], 'lowTemp': ['36', '°F']})
+    s['Obs'].update({'outTempMax': ['49.2', '°F', '2:36 PM'], 'outTempMin': ['37.0', '°F', '8:01 AM']})
+    payload = make_emitter(s)._build_payload()
+    assert payload['obsHigh'] == 49.2
+    assert payload['fcHigh'] == 49.2 and payload['fcLow'] == 36
+    assert ae.AlmanacEmitter._unify_today([{'today': True, 'hi': 47, 'lo': 35}],
+                                          payload['fcLow'], payload['fcHigh'])[0]['hi'] == 49
+
+
 def test_rain_window_bridges_the_drizzle_gaps():
     # The haptic sensor sees drizzle as one trace minute then zeros. The
     # window keeps the rate alive (and honest: rain that fell, as a rate)

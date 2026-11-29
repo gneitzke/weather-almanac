@@ -759,6 +759,20 @@ class AlmanacEmitter:
         return stripped[:1].upper() + stripped[1:] if stripped else text
 
     @staticmethod
+    def _today_range(fc_low, fc_high, obs_low, obs_high):
+        """ Today's low and high as the console states them. The forecast's
+        high is a prediction; once the station has measured a warmer reading
+        today, the day's high is at least that (and the low at most the
+        coldest reading). Otherwise the hero's "High 48°" sits beside a curve
+        that has already reached 49°. Both values are in the console's
+        temperature unit; either side may be unknown. Never raises. """
+        if obs_high is not None:
+            fc_high = obs_high if fc_high is None else max(fc_high, obs_high)
+        if obs_low is not None:
+            fc_low = obs_low if fc_low is None else min(fc_low, obs_low)
+        return fc_low, fc_high
+
+    @staticmethod
     def _unify_today(fc_rows, fc_low, fc_high):
         """ The hero's LOW/HIGH come from WeatherFlow while the outlook band's
         rows come from Open-Meteo, and the two providers disagree by a degree
@@ -1494,8 +1508,9 @@ class AlmanacEmitter:
         temp_unit = _temp_unit(_idx(Obs.get('outTemp'), 1))
         rain_raw_mm = _num(_idx(Obs.get('RainRate'), 3))
         rain_eff_mm = self._rain_win.effective(now, rain_raw_mm)
-        fc_low    = _num(_idx(Met.get('lowTemp'), 0))
-        fc_high   = _num(_idx(Met.get('highTemp'), 0))
+        fc_low, fc_high = self._today_range(
+            _num(_idx(Met.get('lowTemp'), 0)), _num(_idx(Met.get('highTemp'), 0)),
+            _num(_idx(Obs.get('outTempMin'), 0)), _num(_idx(Obs.get('outTempMax'), 0)))
         # One read of each provider snapshot per tick: every field below comes
         # from the same fetch, so the payload can never mix old and new.
         aqi_snap    = self._aqi_result

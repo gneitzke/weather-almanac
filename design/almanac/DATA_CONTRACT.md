@@ -32,7 +32,8 @@ the HTML shows an em-dash for null. Emitter converts from the app's
   "temp24hDelta": 4.9,             // vs this time yesterday (+ = warmer); null if unknown
   "obsLow": 49.8,  "obsLowTime": "06:15",   // Obs['outTempMin'][0],[2]
   "obsHigh": 64.8, "obsHighTime": "08:04",  // Obs['outTempMax'][0],[2]
-  "fcLow": 50, "fcHigh": 82,        // forecast today low/high (Met[...] lowTemp/highTemp)
+  "fcLow": 49.8, "fcHigh": 82,      // today low/high: Met[...] lowTemp/highTemp, widened to the observed
+                                    // obsLow/obsHigh once the station has measured past them
   "humidity": 67, "dewPoint": 52.9, // Obs['Humidity'][0], Obs['DewPoint'][0]
 
   // Conditions / short-term forecast
