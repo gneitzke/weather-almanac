@@ -198,10 +198,16 @@ class forecast():
             Valid = Hours[bisect.bisect(Hours, int(UNIX.time()))]
             Valid = datetime.fromtimestamp(Valid, pytz.utc).astimezone(Tz)
 
-            # Extract 'day_start_local' time of all available daily forecasts and
-            # retrieve forecast for the current day
+            # Extract 'day_num' of all available daily forecasts and retrieve
+            # the forecast for the current day. The current day is the station's
+            # own date, not the day of the next hourly forecast: in the last
+            # hour before midnight that forecast belongs to tomorrow, and
+            # tomorrow's high, low and precipitation chance were shown as today's
             dailyDayNum  = list(forecast['day_num'] for forecast in dailyForecasts)
-            dailyCurrent = dailyForecasts[dailyDayNum.index(hourlyLocalDay)]
+            if Now.day in dailyDayNum:
+                dailyCurrent = dailyForecasts[dailyDayNum.index(Now.day)]
+            else:
+                dailyCurrent = dailyForecasts[dailyDayNum.index(hourlyLocalDay)]
 
             # Extract weather variables from current hourly forecast
             Temp         = [hourlyCurrent['air_temperature'], 'c']
