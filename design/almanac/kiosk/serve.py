@@ -1011,6 +1011,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         _note_lan_viewer(self.client_address[0])
         if path == "/health":
             return self._health()
+        if path == "/forecast.json":
+            return self._forecast()
         if path == "/wx.json":
             global _polls, _renders, _panel_viewing_at
             address = self.client_address[0]
@@ -1165,6 +1167,28 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if str(code) in ("200", "304") and p in ("/wx.json", "/index.html", "/health", "/"):
             return
         super().log_request(code, size)
+
+    def _forecast(self):
+        """The day-detail forecast the emitter writes beside wx.json (DATA_CONTRACT.md
+        "forecast.json"). Read whole from DATA's directory, never from WEB, and
+        never cached: the page fetches it only when wx.json's fcDetailRev says it
+        changed, and checks that the file it got carries that revision."""
+        path = os.path.join(os.path.dirname(DATA), 'forecast.json')
+        try:
+            with open(path, 'rb') as f:
+                body = f.read()
+            code = 200
+        except FileNotFoundError:
+            body, code = b'{"error":"no forecast yet"}', 404
+        except OSError:
+            body, code = b'{"error":"forecast unreadable"}', 503
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(body)
 
     def _health(self):
         h = {"status": "ok", "polls": _polls, "renders": _renders}

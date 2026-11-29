@@ -1,0 +1,660 @@
+""" The day-detail plate behind the outlook band: tap a day, see what it does
+and when. This module turns the emitter's Open-Meteo forecast into
+forecast.json (written beside wx.json; DATA_CONTRACT.md "forecast.json"), and
+writes the plate's words by fixed rules from the same numbers the plate draws.
+
+Pure and Kivy-free, so the tests and the local preview (tools/
+preview_day_detail.py) run it as it ships.
+
+Two clocks matter here, and getting either wrong moves things by an hour:
+
+* Open-Meteo's hourly variables are not all instants. temperature_2m,
+  wind_speed_10m, wind_direction_10m and weather_code are values AT the stamped
+  time; precipitation, precipitation_probability and wind_gusts_10m describe
+  the hour BEFORE it (a sum, a probability, a maximum). So the slot stamped
+  17:00 holds the gust that blew between 4 and 5 PM, and a calendar day owns
+  the instants 00:00..24:00 and the intervals ending 01:00..24:00.
+* Under timezone=auto the stamps are local wall times at ONE fixed offset
+  (utc_offset_seconds, resolved when the request is made). Across a daylight
+  saving change inside the forecast they are an hour off the real wall clock,
+  so they are turned into true epochs with that offset, then mapped back onto
+  the station's own calendar with pytz. 23- and 25-hour days come out right.
+"""
+
+import calendar
+import hashlib
+import json
+import math
+import os
+from datetime import datetime, timedelta
+
+from lib.almanac_shared import _clock
+
+FILE_NAME = 'forecast.json'
+VERSION = 1
+
+# WMO weather codes
+SNOW_CODES = frozenset((71, 72, 73, 74, 75, 76, 77, 85, 86))
+FREEZING_CODES = frozenset((56, 57, 66, 67))
+STORM_MIN = 95
+
+WINDY_GUST_KMH = 45     # the band's own threshold (AlmanacEmitter.WINDY_GUST_KMH): a wind story
+BREEZY_GUST_KMH = 30
+CALM_GUST_KMH = 20
+
+# Smallest amount each rain unit prints (the band hides anything below it)
+PRECIP_FLOOR = {'in': 0.01, 'mm': 0.1}
+PRECIP_DECIMALS = {'in': 2, 'mm': 1}
+# Full scale of the plate's rain lane, per hour, so a drizzle never draws as a
+# downpour: about 2.5 mm, a steady moderate rain
+RAIN_FULL = {'in': 0.10, 'mm': 2.5}
+WIND_FULL_KMH = 64      # the wind lane's full scale unless the day blows harder (40 mph)
+
+WIND_UNITS = {   # console Units/Wind -> (label, factor from km/h)
+    'mph': ('mph', 0.621371), 'lfm': ('mph', 0.621371), 'kph': ('km/h', 1.0),
+    'kts': ('kts', 0.539957), 'mps': ('m/s', 1 / 3.6), 'bft': ('bft', None),
+}
+# Beaufort upper bounds in m/s for forces 0..11; 12 above the last
+_BEAUFORT_MS = (0.3, 1.6, 3.4, 5.5, 8.0, 10.8, 13.9, 17.2, 20.8, 24.5, 28.5, 32.7)
+
+_COMPASS_16 = ('N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE',
+               'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW')
+
+
+# ---------------------------------------------------------------- units
+def wind_unit(config_value):
+    return WIND_UNITS.get((config_value or 'mph').strip().lower(), WIND_UNITS['mph'])[0]
+
+
+def wind_from_kmh(kmh, config_value):
+    """ km/h -> the console's wind unit (whole numbers; Beaufort as a force). """
+    if kmh is None:
+        return None
+    label, factor = WIND_UNITS.get((config_value or 'mph').strip().lower(), WIND_UNITS['mph'])
+    if factor is None:
+        ms = kmh / 3.6
+        return next((force for force, top in enumerate(_BEAUFORT_MS) if ms < top), 12)
+    return int(math.floor(kmh * factor + 0.5))     # half up, as the page's Math.round: one gust, one figure
+
+
+def precip_unit(config_value):
+    """ The unit the forecast is fetched in. The band asks Open-Meteo for inches
+    when the console shows inches and millimetres otherwise (cm included), and
+    labels its amounts the same way; the plate must say what the band says. """
+    return 'in' if (config_value or 'mm').strip().lower() == 'in' else 'mm'
+
+
+def fmt_amount(value, unit):
+    return f'{value:.{PRECIP_DECIMALS[unit]}f}'
+
+
+def cardinal(deg):
+    if deg is None:
+        return None
+    return _COMPASS_16[int(round((deg % 360) / 22.5)) % 16]
+
+
+# ---------------------------------------------------------------- parsing
+def _num(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value) if value == value and abs(value) != float('inf') else None
+    return None
+
+
+def _epoch(stamp, offset, tz):
+    """ One Open-Meteo stamp -> epoch seconds, or None. ISO local-naive at the
+    response's fixed offset (timezone=auto), or already epoch seconds. """
+    if isinstance(stamp, (int, float)) and not isinstance(stamp, bool):
+        return int(stamp)
+    try:
+        dt = datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return None
+    if dt.tzinfo is not None:
+        return int(dt.timestamp())
+    if offset is not None:
+        return calendar.timegm(dt.timetuple()) - int(offset)
+    if tz is None:
+        return None
+    try:
+        return int(tz.localize(dt).timestamp())    # no offset sent: the station's own clock
+    except Exception:                                                 # noqa: BLE001
+        return None
+
+
+def parse(om, tz):
+    """ The forecast response -> (hours, suns), or None when it carries no
+    usable hourly block. hours: tuple of (epoch, temp, precip, pp, wind_kmh,
+    gust_kmh, dir, code) sorted by epoch, any field None when missing.
+    suns: {iso_date: (sunrise_epoch, sunset_epoch)}. Never raises. """
+    try:
+        offset = _num(om.get('utc_offset_seconds'))
+        hourly = om.get('hourly') or {}
+        times = hourly.get('time') or []
+
+        def col(name):
+            values = hourly.get(name) or []
+            return [(_num(values[i]) if i < len(values) else None) for i in range(len(times))]
+
+        cols = [col(n) for n in ('temperature_2m', 'precipitation', 'precipitation_probability',
+                                 'wind_speed_10m', 'wind_gusts_10m', 'wind_direction_10m', 'weather_code')]
+        hours = []
+        for i, stamp in enumerate(times):
+            t = _epoch(stamp, offset, tz)
+            if t is None:
+                continue
+            hours.append((t,) + tuple(c[i] for c in cols))
+        hours.sort(key=lambda h: h[0])
+        daily = om.get('daily') or {}
+        suns = {}
+        for i, day in enumerate(daily.get('time') or []):
+            rise = (daily.get('sunrise') or [None] * (i + 1))
+            sets = (daily.get('sunset') or [None] * (i + 1))
+            r = _epoch(rise[i], offset, tz) if i < len(rise) and rise[i] else None
+            s = _epoch(sets[i], offset, tz) if i < len(sets) and sets[i] else None
+            if isinstance(day, str):
+                suns[day[:10]] = (r, s)
+        return (tuple(hours), suns) if hours else None
+    except Exception:                                                 # noqa: BLE001
+        return None
+
+
+# ---------------------------------------------------------------- the band, from the same hours
+def daily_from_hourly(rows, parsed, tz):
+    """ The band's rain amount, chance and gust over the station's true
+    calendar day, from the same hourly intervals the plate draws.
+
+    Open-Meteo's daily precipitation_sum, precipitation_probability_max and
+    wind_gusts_10m_max aggregate the hourly STAMPS 00:00..23:00 of a date
+    (verified against the live API, 2026-11-28). Those values describe the
+    hour BEFORE their stamp, so the daily figure covers 23:00 the evening
+    before to 23:00, and a shower in the day's last hour lands on the next
+    day: the band and the plate's bars disagreed. Here the day owns the hours
+    ending 01:00..24:00 (23 or 25 on a DST day). Each field falls back to
+    Open-Meteo's own daily value when its hours are incomplete. The high and
+    low (instants) are untouched, and so is today's WeatherFlow unification,
+    which runs after this. Returns new row dicts; never raises. """
+    if not parsed or tz is None:
+        return rows
+    hours = parsed[0]
+    out = []
+    for row in rows:
+        row = dict(row)
+        try:
+            start, end = day_bounds(row['date'], tz)
+            intv = [h for h in hours if start < h[0] <= end]
+            whole = len(intv) == round((end - start) / 3600)
+            if whole and all(h[2] is not None for h in intv):
+                row['qpf'] = round(sum(h[2] for h in intv), 2)
+            if whole and all(h[3] is not None for h in intv):
+                row['pp'] = int(round(max(h[3] for h in intv)))
+            if whole and all(h[5] is not None for h in intv):
+                row['gust'] = int(round(max(h[5] for h in intv)))       # km/h, the band's fixed unit
+        except Exception:                                             # noqa: BLE001
+            pass
+        out.append(row)
+    return out
+
+
+# ---------------------------------------------------------------- the clock
+def day_bounds(iso_date, tz):
+    """ Station-local midnight to the next midnight, as epochs (23, 24 or 25 h). """
+    d = datetime.strptime(iso_date, '%Y-%m-%d')
+    start = tz.localize(d, is_dst=False)
+    end = tz.localize(d + timedelta(days=1), is_dst=False)
+    return int(start.timestamp()), int(end.timestamp())
+
+
+def hour_label(epoch, tz, style):
+    """ A tick or clock-hour label in the console's own clock format (the
+    shared _clock, sparse: "3 AM", "4:19 PM", "15:00"), with the two words a
+    12-hour reader uses for the hours that have them: "noon", "midnight". """
+    dt = datetime.fromtimestamp(epoch, tz)
+    if style == '12 hr' and dt.minute == 0 and dt.hour in (0, 12):
+        return 'midnight' if dt.hour == 0 else 'noon'
+    return _clock(dt, style, sparse=True)
+
+
+def span_label(t0, t1, tz, style, joiner=' to '):
+    """ "4 to 5 PM", "noon to 4 PM", "11 AM to 2 PM", "14:00 to 16:00";
+    joiner ' and ' gives "between 4 and 5 PM" its second half. """
+    a, b = hour_label(t0, tz, style), hour_label(t1, tz, style)
+    if style == '12 hr' and a.endswith(b[-2:]) and a[-2:] in ('AM', 'PM') and b[-2:] in ('AM', 'PM'):
+        a = a[:-3]
+    return f'{a}{joiner}{b}'
+
+
+def period_word(epoch, tz):
+    """ Where in the day an hour falls, in the plain words a forecast uses. """
+    h = datetime.fromtimestamp(epoch, tz).hour
+    if h < 5:
+        return 'overnight'
+    if h < 12:
+        return 'in the morning'
+    if h < 17:
+        return 'in the afternoon'
+    if h < 21:
+        return 'in the evening'
+    return 'late in the evening'
+
+
+# ---------------------------------------------------------------- the day
+def _slots(hours, start, end):
+    """ (instants, intervals) of one calendar day: instants stamped start..end
+    inclusive, intervals ending in (start, end]. """
+    inst = [h for h in hours if start <= h[0] <= end]
+    intv = [h for h in hours if start < h[0] <= end]
+    return inst, intv
+
+
+def _complete(inst, intv, start, end):
+    n = round((end - start) / 3600)
+    if len(intv) < n or len(inst) < n + 1:
+        return False
+    if any(h[1] is None for h in inst) or any(h[2] is None or h[4] is None for h in intv):
+        return False
+    return True
+
+
+def _spells(wet):
+    """ Consecutive wet intervals -> [(t0, t1)], each covering (t0, t1]. """
+    out = []
+    for t in wet:
+        if out and out[-1][1] == t - 3600:
+            out[-1][1] = t
+        else:
+            out.append([t - 3600, t])
+    return [tuple(s) for s in out]
+
+
+def _noun(codes, row_code):
+    if any(c is not None and int(c) in SNOW_CODES for c in codes) or (row_code in SNOW_CODES and not codes):
+        return 'snow'
+    if any(c is not None and int(c) in FREEZING_CODES for c in codes):
+        return 'freezing rain'
+    return 'rain'
+
+
+# ---------------------------------------------------------------- what the station saw
+# The core's cached REST history (app.obsParser.api_data[device]['24Hrs'],
+# weatherflow_api.last_24h: 24 h ending at the latest obs_st, re-fetched with
+# every obs_st). Tempest obs_st rows, SI units, the same columns the core
+# reads (lib/observation_parser.py, lib/derived_variables.py):
+ST_TIME, ST_WIND_AVG, ST_GUST, ST_DIR, ST_TEMP, ST_RAIN, ST_RAIN_NC, ST_INTERVAL = 0, 2, 3, 4, 7, 12, 19, 17
+COVERED = 0.5          # an hour is on the record when its rows cover at least half of it
+MAX_ROW_SEC = 1800     # report intervals beyond this are not a bucket size the plate trusts
+
+
+def _row_seconds(rows):
+    """ The bucket each row stands for: the row's own report interval
+    (minutes, column 17) where it carries one, else the spacing of the rows.
+    bucket=a is one minute today; a coarser bucket must not read as gaps. """
+    marked = sorted(r[ST_INTERVAL] * 60 for r in rows
+                    if len(r) > ST_INTERVAL and isinstance(r[ST_INTERVAL], (int, float)) and r[ST_INTERVAL] > 0)
+    if marked:
+        return min(MAX_ROW_SEC, max(60, marked[len(marked) // 2]))
+    steps = sorted(b[0] - a[0] for a, b in zip(rows, rows[1:]) if b[0] > a[0])
+    return min(MAX_ROW_SEC, max(60, steps[len(steps) // 2])) if steps else 60
+
+
+def observed(history, start, end, now, tz, style, units):
+    """ Today as the station recorded it, midnight to now, from the 24 h REST
+    rows: per-hour rain, average wind, gust and direction, the temperature at
+    each 3-hour tick, the hours with no record, and the day's peak gust. In
+    the console's units. None when nothing of today is on record.
+
+    history: {'rows': [...obs_st rows...], 'nc_rain': bool}. The rain column
+    follows [System] nc_rain exactly as the core does (19 when set, else 12).
+    An hour is drawn only when its rows cover at least half of it (half of the
+    elapsed part for the current hour): an outage stays a gap, nothing is
+    interpolated across it, and no forecast stands in for it. A 24 h window
+    cannot reach back to midnight on a 25-hour day; those hours are gaps too. """
+    if not history or now is None:
+        return None
+    rain_col = ST_RAIN_NC if history.get('nc_rain') else ST_RAIN
+    cut = min(now, end)
+    rows = []
+    for r in history.get('rows') or ():
+        if not isinstance(r, (list, tuple)) or not r or not isinstance(r[ST_TIME], (int, float)):
+            continue
+        if start < r[ST_TIME] <= cut:
+            rows.append(r)
+    rows.sort(key=lambda r: r[ST_TIME])
+    if not rows:
+        return None
+    pu, wcfg = units['precip'], units['wind']
+    per_mm = 1 / 25.4 if pu == 'in' else 1.0
+    tf = (lambda c: c * 9 / 5 + 32) if units.get('temp') == 'F' else (lambda c: c)
+    step = _row_seconds(rows)
+
+    def col(r, i):
+        v = r[i] if len(r) > i else None
+        return _num(v)
+
+    intv, gaps = [], []
+    t = start + 3600
+    while t - 3600 < cut:
+        lo = t - 3600
+        span = min(t, cut) - lo
+        bucket = [r for r in rows if lo < r[ST_TIME] <= t]
+        if span <= 0 or len(bucket) * step < COVERED * span:
+            intv.append([t, None, None, None, None])
+            gaps.append([lo, min(t, cut)])
+        else:
+            rain = [col(r, rain_col) for r in bucket]
+            avg = [v for v in (col(r, ST_WIND_AVG) for r in bucket) if v is not None]
+            gust = [v for v in (col(r, ST_GUST) for r in bucket) if v is not None]
+            east = north = 0.0
+            for r in bucket:
+                d, w = col(r, ST_DIR), col(r, ST_WIND_AVG)
+                if d is not None and w:
+                    east += w * math.sin(math.radians(d))
+                    north += w * math.cos(math.radians(d))
+            intv.append([t,
+                         None if any(v is None for v in rain) else round(sum(rain) * per_mm, 3),
+                         wind_from_kmh(sum(avg) / len(avg) * 3.6, wcfg) if avg else None,
+                         wind_from_kmh(max(gust) * 3.6, wcfg) if gust else None,
+                         None if (east == 0 and north == 0) else int(round(math.degrees(math.atan2(east, north)) % 360))])
+        t += 3600
+    merged = []
+    for g in gaps:                       # adjoining empty hours are one gap
+        if merged and merged[-1][1] == g[0]:
+            merged[-1][1] = g[1]
+        else:
+            merged.append(list(g))
+
+    temps = []
+    d = datetime.fromtimestamp(start, tz).replace(tzinfo=None)
+    for hh in range(0, 24, 3):
+        try:
+            tick = int(tz.localize(d + timedelta(hours=hh), is_dst=None).timestamp())
+        except Exception:                                             # noqa: BLE001
+            continue
+        if tick > cut:
+            break
+        near = [r for r in rows if abs(r[ST_TIME] - tick) <= max(600, step) and col(r, ST_TEMP) is not None]
+        if near:
+            r = min(near, key=lambda r: abs(r[ST_TIME] - tick))
+            temps.append([tick, round(tf(col(r, ST_TEMP)), 1)])
+
+    peak = None
+    gusty = [r for r in rows if col(r, ST_GUST) is not None]
+    if gusty:
+        top = max(gusty, key=lambda r: (col(r, ST_GUST), r[ST_TIME]))
+        peak = {'t': int(top[ST_TIME]), 'value': wind_from_kmh(col(top, ST_GUST) * 3.6, wcfg),
+                'kmh': round(col(top, ST_GUST) * 3.6, 1), 'label': hour_label(int(top[ST_TIME]), tz, style)}
+    if all(h[1] is None and h[3] is None for h in intv) and not temps:
+        return None
+    return {'intv': intv, 'temps': temps, 'gaps': merged, 'last': int(rows[-1][ST_TIME]), 'peak': peak}
+
+
+def past_words(obs, tz, style, units):
+    """ What the record shows, in the same plain words as the forecast: only
+    hours on the record speak, and a gap is named rather than read as dry. """
+    floor = PRECIP_FLOOR[units['precip']]
+    recorded = [h for h in obs['intv'] if h[1] is not None]
+    if not recorded:
+        return None
+    wet = [h[0] for h in recorded if h[1] >= floor - 1e-9]
+    spells = _spells(wet)
+    current = obs['intv'][-1][0]
+    big_gaps = [g for g in obs['gaps'] if g[1] - g[0] >= 3600]
+    if not wet:
+        words = 'Dry so far' if not big_gaps else 'No rain recorded so far'
+    elif len(spells) > 1:
+        words = 'Rain on and off so far'
+    else:
+        a, b = spells[0]
+        if b >= current:
+            words = f'Rain since {hour_label(a, tz, style)}' if a > obs['intv'][0][0] - 3600 else 'Rain since midnight'
+        elif b - a <= 2 * 3600:
+            words = f'A brief shower between {span_label(a, b, tz, style, " and ")}'
+        elif a <= obs['intv'][0][0] - 3600:
+            words = f'Rain until {hour_label(b, tz, style)}'
+        else:
+            words = f'Rain from {span_label(a, b, tz, style)}'
+    peak = obs.get('peak')
+    if peak and peak['kmh'] >= WINDY_GUST_KMH:
+        words += f', windy {period_word(peak["t"], tz)}'
+    out = [words]
+    if len(big_gaps) == 1:
+        g = big_gaps[0]
+        day_start = obs['intv'][0][0] - 3600
+        out.append(f'No station record until {hour_label(g[1], tz, style)}' if g[0] <= day_start
+                   else f'No station record {span_label(g[0], g[1], tz, style)}')
+    elif len(big_gaps) > 1:
+        out.append('Gaps in the station record')
+    return '. '.join(out)
+
+
+def story(row, hours, sun, tz, style, units, now=None, history=None):
+    """ One day's plate: the drawn series and the words, from the same numbers.
+    row is the band's row for the day (already unified with WeatherFlow's
+    today figures); hours the parsed forecast; units {'temp','precip','wind'}
+    with the console's settings. Returns None when the hourly forecast does not
+    cover the whole day (the page then shows the daily figures alone). """
+    start, end = day_bounds(row['date'], tz)
+    inst, intv = _slots(hours, start, end)
+    if not _complete(inst, intv, start, end):
+        return None
+    pu, wcfg = units['precip'], units['wind']
+    floor = PRECIP_FLOOR[pu]
+    wlabel = wind_unit(wcfg)
+    hi, lo = row.get('hi'), row.get('lo')
+    today = bool(row.get('today')) and now is not None and start <= now < end
+
+    def clamp_t(v):
+        if v is None:
+            return None
+        if hi is not None and v > hi:
+            return float(hi)
+        if lo is not None and v < lo:
+            return float(lo)
+        return v
+
+    # What the plate draws (temperatures held inside the band's own hi/lo, so
+    # an hourly figure can never contradict the day's high or low)
+    draw_inst = [[h[0], None if h[1] is None else round(clamp_t(h[1]), 1),
+                  wind_from_kmh(h[4], wcfg), h[6]] for h in inst]
+    draw_intv = [[h[0], round(h[2], PRECIP_DECIMALS[pu] + 1), None if h[3] is None else int(round(h[3])),
+                  wind_from_kmh(h[5], wcfg)] for h in intv]
+
+    # The window the words speak for: the whole day, or what is left of today
+    live_inst = [h for h in inst if not today or h[0] >= now - 3600]
+    live_intv = [h for h in intv if not today or h[0] > now]
+    first, last = (max(start, (now // 3600) * 3600) if today else start), end
+
+    wet = [h[0] for h in live_intv if (h[2] or 0) >= floor - 1e-9]
+    codes = [h[7] for h in live_inst + live_intv if h[7] is not None]
+    wet_codes = [h[7] for h in live_intv if h[0] in wet and h[7] is not None]
+    noun = _noun(wet_codes or codes, row.get('code'))
+    total = sum(h[2] or 0 for h in live_intv)
+    spells = _spells(wet)
+    window_hours = max(1, round((last - first) / 3600))
+
+    # heaviest four hours, when a fair share of the day falls in them
+    bracket = None
+    if len(wet) >= 4 and total >= 4 * floor:
+        best = None
+        for i in range(len(live_intv) - 3):
+            chunk = live_intv[i:i + 4]
+            s = sum(h[2] or 0 for h in chunk)
+            if best is None or s > best[0] + 1e-9:
+                best = (s, chunk[0][0] - 3600, chunk[-1][0])
+        wet_span = spells[-1][1] - spells[0][0] if spells else 0
+        # a real peak: a fair share of the day, falling clearly harder than the
+        # day's wet-hour average (steady drizzle has no 'heaviest')
+        if best and best[0] >= 0.35 * total and wet_span > 4 * 3600 and best[0] / 4 >= 1.5 * total / len(wet):
+            bracket = {'t0': best[1], 't1': best[2], 'amount': fmt_amount(best[0], pu),
+                       'when': span_label(best[1], best[2], tz, style)}
+            bracket['label'] = f'{bracket["amount"]} {pu}, {bracket["when"]}'
+
+    # the precipitation sentence
+    storm_t = next((h[0] for h in live_inst if h[7] is not None and h[7] >= STORM_MIN), None)
+    rest = ' for the rest of today' if today else ' all day'
+    if not wet:
+        pp = row.get('pp') if not today else max([h[3] or 0 for h in live_intv] or [0])
+        precip = 'Dry' if (pp or 0) < 30 else 'Mostly dry'
+        if today:
+            precip += ' for the rest of today'
+    elif len(wet) >= 0.75 * window_hours:
+        precip = noun.capitalize() + rest
+    elif len(spells) == 1 and spells[0][1] - spells[0][0] <= 2 * 3600:
+        s = spells[0]
+        shower = 'snow shower' if noun == 'snow' else 'shower' if noun == 'rain' else noun
+        precip = f'A brief {shower} between {span_label(s[0], s[1], tz, style, " and ")}'
+    elif len(spells) == 1:
+        s = spells[0]
+        if s[0] <= first and s[1] >= last:
+            precip = noun.capitalize() + rest
+        elif s[0] <= first:
+            precip = f'{noun.capitalize()} until {hour_label(s[1], tz, style)}'
+        elif s[1] >= last:
+            precip = f'{noun.capitalize()} from {hour_label(s[0], tz, style)} on'
+        else:
+            precip = f'{noun.capitalize()} from {span_label(s[0], s[1], tz, style)}'
+    else:
+        precip = f'{noun.capitalize()} on and off' + (' for the rest of today' if today else '')
+    if bracket:
+        precip += f', heaviest from {bracket["when"]}'
+
+    # wind: the strongest gust over the window, timed as the hour it blew in
+    gusts = [h for h in live_intv if h[5] is not None]
+    peak = max(gusts, key=lambda h: h[5]) if gusts else None
+    gust_kmh = peak[5] if peak else None
+    gust_v = wind_from_kmh(gust_kmh, wcfg)
+    peak_dir = None
+    if peak:
+        at = next((h for h in inst if h[0] == peak[0]), None)
+        peak_dir = cardinal(at[6]) if at and at[6] is not None else None
+    sentences = []
+    if storm_t is not None:
+        sentences.append(f'Thunderstorms possible {period_word(storm_t, tz)}')
+    sentences.append(precip)
+    if gust_kmh is not None and gust_kmh >= WINDY_GUST_KMH:
+        g = f'force {gust_v}' if wlabel == 'bft' else f'{gust_v} {wlabel}'
+        sentences.append(f'Windy, gusts to {g} {period_word(peak[0] - 1800, tz)}')
+    elif not wet and gust_kmh is not None and gust_kmh >= BREEZY_GUST_KMH:
+        g = f'force {gust_v}' if wlabel == 'bft' else f'{gust_v} {wlabel}'
+        sentences.append(f'Breezy, gusts to {g}')
+    elif not wet and storm_t is None and gust_kmh is not None and gust_kmh < CALM_GUST_KMH:
+        sentences[-1] = sentences[-1] + ' and calm' if not today else sentences[-1].replace(
+            'for the rest of today', 'and calm for the rest of today')
+    lede = '. '.join(sentences) + '.'
+    obs = observed(history, start, end, now, tz, style, units) if today else None
+    if obs:
+        said = past_words(obs, tz, style, units)
+        if said:
+            lede = said + '. ' + lede
+
+    # the three figures' notes
+    pp_day = row.get('pp')
+    if today:
+        pp_rest = max([h[3] or 0 for h in live_intv] or [0])
+        rain_note = f'{int(pp_rest)}% chance for the rest of today'
+    else:
+        rain_note = f'{pp_day}% chance' if pp_day is not None else ''
+        if bracket:
+            rain_note += f' · {bracket["amount"]} {pu} between {span_label(bracket["t0"], bracket["t1"], tz, style, " and ")}'
+        elif len(spells) == 1 and wet and len(wet) < 0.75 * window_hours:
+            rain_note += f' · {span_label(spells[0][0], spells[0][1], tz, style)}'
+    if peak is None:
+        wind_note = ''
+    elif gust_kmh < CALM_GUST_KMH:
+        wind_note = 'light' + (f', from the {peak_dir}' if peak_dir else '')
+    else:
+        wind_note = (f'from the {peak_dir}, ' if peak_dir else '') + \
+            f'strongest {span_label(peak[0] - 3600, peak[0], tz, style)}'
+    if today and wind_note:
+        wind_note = f'rest of today: {wind_note}'
+    temps = [(h[0], clamp_t(h[1])) for h in live_inst if h[1] is not None and h[0] < end]
+    if today:
+        lo_r = min(v for _, v in temps) if temps else None
+        hi_r = max(v for _, v in temps) if temps else None
+        temp_note = f'{round(lo_r)}° to {round(hi_r)}° for the rest of today' if temps else ''
+    else:
+        top = max(temps, key=lambda p: p[1]) if temps else None
+        temp_note = f'high around {hour_label(top[0], tz, style)}' if top else ''
+        flat_span = 2 if units.get('temp') == 'C' else 4
+        if hi is not None and lo is not None and hi - lo <= flat_span:
+            temp_note += (', ' if temp_note else '') + 'little change all day'
+
+    ticks = []
+    d = datetime.strptime(row['date'], '%Y-%m-%d')
+    for hh in range(0, 24, 3):
+        try:
+            t = int(tz.localize(d + timedelta(hours=hh), is_dst=None).timestamp())
+        except Exception:                                             # noqa: BLE001
+            continue          # 2 AM on the spring-forward day does not exist
+        ticks.append([t, hour_label(t, tz, style)])
+    ticks.append([end, hour_label(end, tz, style)])
+
+    sun_out = None
+    if sun and sun[0] and sun[1] and start <= sun[0] < sun[1] <= end:
+        sun_out = {'rise': sun[0], 'set': sun[1],
+                   'riseLabel': hour_label(sun[0], tz, style), 'setLabel': hour_label(sun[1], tz, style)}
+
+    gust_full = max(wind_from_kmh(WIND_FULL_KMH, wcfg), max([g[3] or 0 for g in draw_intv] or [0]))
+    return {
+        'date': row['date'], 'start': start, 'end': end, 'today': today,
+        'nowTs': int(now) if today else None,
+        'obs': obs,                 # today only: what the station recorded (observed()); null without a record
+        'inst': draw_inst,          # [epoch, temp, wind, dirDeg]: values AT the stamp
+        'intv': draw_intv,          # [endEpoch, precip, pp, gust]: the hour ENDING at the stamp
+        'ticks': ticks, 'sun': sun_out,
+        'scale': {'rain': RAIN_FULL[pu], 'wind': gust_full},
+        'lede': lede,
+        'facts': {
+            'rain': {'note': rain_note, 'hourlyTotal': fmt_amount(total, pu)},
+            'wind': {'value': gust_v, 'unit': wlabel, 'note': wind_note},
+            'temp': {'note': temp_note},
+        },
+        'marks': {
+            'rain': bracket,
+            'gust': None if peak is None or gust_kmh < CALM_GUST_KMH else {
+                't0': peak[0] - 3600, 't1': peak[0], 'value': gust_v,
+                'label': (f'force {gust_v}' if wlabel == 'bft' else f'{gust_v} {wlabel}') + ', '
+                         + span_label(peak[0] - 3600, peak[0], tz, style)},
+        },
+    }
+
+
+def build(rows, parsed, tz, style, units, now, fetched_ts, history=None):
+    """ The whole forecast.json document for the band's current rows. Days the
+    hourly forecast cannot cover are listed with hourly: false. history: the
+    station's own record for today (see observed()), or None. """
+    hours, suns = parsed
+    days = []
+    for row in rows:
+        if not row.get('date'):
+            continue
+        try:
+            s = story(row, hours, suns.get(row['date']), tz, style, units, now, history if row.get('today') else None)
+        except Exception:                                             # noqa: BLE001
+            s = None
+        days.append(s if s is not None else {'date': row['date'], 'hourly': False})
+        if s is not None:
+            s['hourly'] = True
+    return {'version': VERSION, 'fetchedTs': int(fetched_ts), 'builtTs': int(now),
+            'units': {'temp': units['temp'], 'precip': units['precip'], 'wind': wind_unit(units['wind'])},
+            'clock': style, 'days': days}
+
+
+def revision(fetched_ts, now, tz, style, units, rows, history_stamp=None):
+    """ What forecast.json depends on, as a short tag: a new fetch, the
+    station-local hour (today's "rest of today"), the units and clock style,
+    the band rows themselves (today's figures follow WeatherFlow), and the
+    station record behind today's plate (history_stamp, its refresh). """
+    hour = datetime.fromtimestamp(now, tz).strftime('%Y%m%d%H')
+    basis = json.dumps([int(fetched_ts), hour, style, units, rows, history_stamp], sort_keys=True, default=str)
+    return f'{int(fetched_ts)}-{hour}-' + hashlib.sha1(basis.encode()).hexdigest()[:8]
+
+
+def write_atomic(path, doc):
+    """ Temp file + os.replace: a reader never sees half a file. """
+    tmp = f'{path}.tmp.{os.getpid()}'
+    with open(tmp, 'w') as f:
+        json.dump(doc, f, allow_nan=False, separators=(',', ':'))
+    os.replace(tmp, path)

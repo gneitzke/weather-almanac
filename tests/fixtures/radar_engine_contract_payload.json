@@ -130,6 +130,7 @@
   },
   "wx.json": {
     "alertCount": 0,
+    "alertSpans": [],
     "alerts": [],
     "alertsAgeSec": 90,
     "alertsAsOf": "03:45",
@@ -171,6 +172,7 @@
       }
     ],
     "fcDailyPct": 10.0,
+    "fcDetailRev": null,
     "fcHigh": 74.0,
     "fcHour": "This afternoon",
     "fcHourly": [

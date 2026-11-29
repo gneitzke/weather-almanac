@@ -37,6 +37,7 @@ import threading
 import time
 import pytz
 
+from lib import almanac_day_detail
 from lib.almanac_shared import (
     ALERTS_UA_FALLBACK, _cfg, _clock, _clock_style, _clean_str, _num,
     _json_safe, _snapshot_field, _station_tz,
@@ -61,9 +62,10 @@ FORECAST_CHECK_INTERVAL = 3600 # seconds (1 h) — the daily outlook barely move
 FORECAST_RETRY_SEC      = 120  # seconds — boot retry cadence until the FIRST forecast succeeds
 CARRY_MAX_SEC = 6 * 3600   # a restarted engine republishes its last observations no older than this
 CARRY_WINDOW_SEC = 600     # ... and fills still-unfetched fields (forecast, AQI, Sager) from them this long after start
-CARRY_SKIP = frozenset(('radar', 'alerts', 'alertCount', 'alertsAgeSec', 'alertsAsOf', 'alertsStale',
+CARRY_SKIP = frozenset(('radar', 'alerts', 'alertCount', 'alertsAgeSec', 'alertsAsOf', 'alertsStale', 'fcDetailRev', 'alertSpans',
                         'ts', 'time', 'date', 'obsTs', 'obsAgeSec', 'carried',
                         'updateAvailable', 'latestVersion', 'currentVersion', 'perf'))
+HISTORY_REFRESH_SEC = 120  # today's station record behind the day-detail plate: re-read at most this often
 RAIN_START_HOLD_SEC = 300  # evt_precip shows 'Rain Starting' until the next obs_st, never longer than this
 
 FC_STALE_SEC           = 86400 # seconds (24 h) without a successful forecast fetch -> fcStale (band hides)
@@ -72,6 +74,8 @@ ALERTS_TIMEOUT         = 20    # seconds — socket timeout for the alerts fetch
 ALERT_STALE_SEC        = 3600  # seconds (1 h) without a successful alerts fetch -> mark alertsStale
 AQI_STALE_SEC          = 3600  # seconds (1 h) without a successful AQI fetch -> mark aqiStale
 ALERT_MAX              = 3     # cap the alerts array (the HTML strip renders only the lead)
+ALERT_SPAN_MAX         = 12    # alertSpans (the day-detail plate's timed alerts): plenty for a week
+ALERT_SPAN_DAYS        = 8     # ... listed against the station-local days the band can show
 # NWS product level parsed from the LAST word of the event name — a controlled
 # vocabulary that stays reliable even when CAP severity/urgency are 'Unknown'.
 # 'Alert' products (e.g. Air Quality Alert) bucket as advisory-tier. Higher = more urgent.
@@ -267,7 +271,8 @@ _AqiResult = namedtuple('_AqiResult',
                         'aqi category pm25 ts forecast peak peak_time fc_cat trend trend_text')
 _AQI_NONE = _AqiResult(None, None, None, None, (), None, None, None, None, None)
 
-_FcResult = namedtuple('_FcResult', 'daily hourly ts')
+# detail: the parsed hourly forecast behind the day-detail plate (almanac_day_detail.parse)
+_FcResult = namedtuple('_FcResult', 'daily hourly ts detail', defaults=(None,))
 _FC_NONE  = _FcResult((), (), None)
 
 _AlertsResult = namedtuple('_AlertsResult', 'features alerts ts')
@@ -314,6 +319,10 @@ class AlmanacEmitter:
         self._system = SystemLoad()      # the machine's headroom, for the page's motion budget
         self._started_at = time.time()   # obsAgeSec counts from here until the first observation
         self._carried = self._load_previous_payload()  # the last run's wx.json, republished until live data lands
+        self._fc_detail_rev = None       # revision of the forecast.json this run last wrote
+        self._fc_detail_warned = False
+        self._hist_key, self._hist_at, self._hist = None, 0.0, None   # today's station record (_today_history)
+        self._hist_warned = False
 
     # Provider results, each published as ONE snapshot by its worker thread.
     # Class-level so the "no data yet" state needs no instance setup.
@@ -474,23 +483,31 @@ class AlmanacEmitter:
             precip_unit = 'inch' if (_cfg(config, 'Units', 'Precip') or 'mm').lower() == 'in' else 'mm'
             url = ('https://api.open-meteo.com/v1/forecast'
                    f'?latitude={lat}&longitude={lon}'
-                   '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_gusts_10m_max'
-                   # Hourly temperature for the hero curve. forecast_hours bounds
-                   # the HOURLY block only (daily still spans forecast_days), and
-                   # 48 h is the most the curve can want: at station-local
-                   # midnight, "through the end of tomorrow" is exactly 48 hours.
-                   '&hourly=temperature_2m&forecast_hours=48'
+                   '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_gusts_10m_max,sunrise,sunset'
+                   # Hourly, from midnight today: temperature for the hero curve
+                   # (_fc_hourly_from still takes the current hour through the
+                   # end of tomorrow, 48 points at most) and the rest for the
+                   # day-detail plate. Eight days so the plate's last day has its
+                   # 24:00 slot (precipitation and gusts describe the hour BEFORE
+                   # their stamp); the band still shows seven.
+                   '&hourly=temperature_2m,precipitation,precipitation_probability,'
+                   'wind_speed_10m,wind_gusts_10m,wind_direction_10m,weather_code'
                    '&wind_speed_unit=kmh'
                    f'&precipitation_unit={precip_unit}'
-                   f'&temperature_unit={unit}&forecast_days=7&timezone=auto')
+                   f'&temperature_unit={unit}&forecast_days=8&timezone=auto')
             req = urllib.request.Request(url, headers={'User-Agent': 'WeatherAlmanac'})
             with urllib.request.urlopen(req, timeout=25) as resp:
                 data = json.loads(resp.read().decode('utf-8'))
+            tz = self._station_tz(config)
             days = self._fc_daily_from(data.get('daily') or {})
-            hours = self._fc_hourly_from(data.get('hourly') or {}, time.time(),
-                                         self._station_tz(config))
+            hours = self._fc_hourly_from(data.get('hourly') or {}, time.time(), tz)
+            detail = almanac_day_detail.parse(data, tz) if tz is not None else None
+            # the band's amount, chance and gust from the same hours the plate
+            # draws, over the true calendar day (Open-Meteo's daily figures are
+            # an hour off: see daily_from_hourly)
+            days = almanac_day_detail.daily_from_hourly(days, detail, tz)
             if days:
-                self._fc_result = _FcResult(days, hours, time.time())
+                self._fc_result = _FcResult(days, hours, time.time(), detail)
         except Exception as error:                                        # noqa: BLE001
             Logger.warning(f'almanac_emit: forecast fetch failed - {error}')
         finally:
@@ -1109,6 +1126,115 @@ class AlmanacEmitter:
         out.sort(key=lambda a: (-a['priority'], a['until'] if a['until'] is not None else 9e18))
         return out[:ALERT_MAX]
 
+    @classmethod
+    def _alert_spans(cls, feats, now, tz, style):
+        """ The day-detail plate's alerts, each with the window it says it
+        covers. Built beside _process_alerts (which feeds the main strip and is
+        left as it is) because the strip's list cannot answer "which day":
+        it collapses identical event names to the soonest end and caps at
+        three, so two Wind Advisories on different days became one, and it
+        reads `ends or expires` as the end.
+
+        What the NWS CAP v1.2 guide says the times mean, and what is used:
+          onset    expected start of the hazard (absent only when urgency is
+                   Past, i.e. ended): the window's start.
+          ends     NWS eventEndingTime, the expected end; absent for long or
+                   open-ended alerts "in effect until further notice": then the
+                   window has no end and reads that way.
+          effective  identical to sent, the MESSAGE time; used as the start
+                   only when onset is missing, and then the text claims none.
+          expires  when the message goes stale (the forecaster updates by
+                   then), never the hazard's end: a stale message is dropped.
+        Cancel messages (sent in error), urgency Past and non-Actual status
+        are dropped. Messages with identical event and window (one alert over
+        several zones) merge. Each item carries refs: its own id and every
+        message it supersedes, so the page can tell an update of an alert it
+        has seen from a new one. Never raises; [] without a station tz. """
+        if tz is None:
+            return []
+        try:
+            today = datetime.fromtimestamp(now, tz).date()
+        except (ValueError, OSError, OverflowError):
+            return []
+        last_day = today + timedelta(days=ALERT_SPAN_DAYS - 1)
+        merged = {}
+        for prop in feats or ():
+            try:
+                if not isinstance(prop, dict):
+                    continue
+                if (prop.get('messageType') or 'Alert').lower() == 'cancel':
+                    continue
+                if (prop.get('status') or 'Actual').lower() != 'actual':
+                    continue
+                if (prop.get('urgency') or '').lower() == 'past':
+                    continue
+                onset = cls._to_epoch(prop.get('onset'))
+                ends = cls._to_epoch(prop.get('ends'))
+                expires = cls._to_epoch(prop.get('expires'))
+                if expires is not None and expires <= now:
+                    continue                                       # stale message
+                if ends is not None and ends <= now:
+                    continue                                       # over
+                start = onset if onset is not None else (cls._to_epoch(prop.get('effective'))
+                                                         or cls._to_epoch(prop.get('sent')))
+                if start is None or (ends is not None and ends <= start):
+                    continue
+                first = datetime.fromtimestamp(start, tz).date()
+                end_day = datetime.fromtimestamp(ends - 1, tz).date() if ends is not None else last_day
+                days, d = [], max(first, today)
+                while d <= min(end_day, last_day):
+                    days.append(d.isoformat())
+                    d += timedelta(days=1)
+                if not days:
+                    continue
+                event = prop.get('event') or 'Weather Alert'
+                level, level_name = cls._alert_level(event)
+                refs = [prop.get('id') or prop.get('@id')] + [
+                    r.get('identifier') for r in (prop.get('references') or ()) if isinstance(r, dict)]
+                refs = [r for r in refs if isinstance(r, str) and r]
+                key = (event.strip().lower(), start, ends, onset is not None)
+                item = merged.get(key)
+                if item is None:
+                    merged[key] = {
+                        'event': event, 'level': level_name, 'priority': level,
+                        'tone': cls._alert_tone(event, level),
+                        'start': int(start), 'startKnown': onset is not None,
+                        'end': int(ends) if ends is not None else None,
+                        'days': days, 'refs': refs,
+                        'whenText': cls._span_text(start if onset is not None else None, ends, now, tz, style),
+                    }
+                else:
+                    item['refs'] += [r for r in refs if r not in item['refs']]
+            except Exception:                                             # noqa: BLE001
+                continue
+        out = sorted(merged.values(), key=lambda a: (-a['priority'], a['start']))
+        return out[:ALERT_SPAN_MAX]
+
+    @classmethod
+    def _span_text(cls, start, ends, now, tz, style):
+        """ "Mon 10 AM to 6 PM", "Sun 4 PM to Tue 6 AM", "until Tue 6 AM" (in
+        effect already, or no onset given), "from Mon 10 AM until further
+        notice", "until further notice". Station time, the console's clock. """
+        def at_midnight(t):
+            dt = datetime.fromtimestamp(t, tz)
+            return style == '12 hr' and dt.hour == 0 and dt.minute == 0
+
+        def day_hour(t):          # an end at midnight closes the day before it: "Mon midnight", never "Tue 12 AM"
+            if at_midnight(t):
+                return f"{datetime.fromtimestamp(t - 1, tz).strftime('%a')} midnight"
+            return cls._until_text(t, tz, style)
+
+        def hour(t):
+            return 'midnight' if at_midnight(t) else cls._hour_label(datetime.fromtimestamp(t, tz), style)
+
+        began = start is None or start <= now
+        if ends is None:
+            return 'until further notice' if began else f'from {day_hour(start)} until further notice'
+        if began:
+            return f'until {day_hour(ends)}'
+        same = datetime.fromtimestamp(start, tz).date() == datetime.fromtimestamp(ends - 1, tz).date()
+        return f'{day_hour(start)} to {hour(ends) if same else day_hour(ends)}'
+
     # --------------------------------------------------------------------
     def _emit(self, dt):
         """ Clock callback. Never allowed to raise - a broken/late DictProperty
@@ -1123,6 +1249,77 @@ class AlmanacEmitter:
                 Logger.warning(f'almanac_emit: emit failed - {error}')
                 self._warned = True
         self.radar.write_health(time.time())
+
+    def _fc_detail_sync(self, fc_snap, fc_rows, now, tz, style, config):
+        """ Keep forecast.json in step with the band: rebuilt only when what it
+        depends on changes (a new fetch, the station-local hour, the units or
+        clock style, the band's rows), never on the 2 s tick. Returns the
+        revision now on disk, or None when there is none for this snapshot.
+        Never raises: a failure here must not cost the wx.json write. """
+        if fc_snap.detail is None or fc_snap.ts is None or tz is None or not fc_rows:
+            return None
+        units = {'temp': 'F' if (_cfg(config, 'Units', 'Temp') or 'c').lower() == 'f' else 'C',
+                 'precip': almanac_day_detail.precip_unit(_cfg(config, 'Units', 'Precip')),
+                 'wind': (_cfg(config, 'Units', 'Wind') or 'mph')}
+        try:
+            history = self._today_history(config, now)
+            rev = almanac_day_detail.revision(fc_snap.ts, now, tz, style, units, fc_rows,
+                                              history and history['stamp'])
+            if rev != self._fc_detail_rev:
+                doc = almanac_day_detail.build(fc_rows, fc_snap.detail, tz, style, units, now, fc_snap.ts, history)
+                doc['rev'] = rev
+                path = os.path.join(os.path.dirname(self.output_path) or '.', almanac_day_detail.FILE_NAME)
+                almanac_day_detail.write_atomic(path, doc)
+                self._fc_detail_rev = rev
+                self._fc_detail_warned = False
+            return self._fc_detail_rev
+        except Exception as error:                                       # noqa: BLE001
+            if not self._fc_detail_warned:
+                Logger.warning(f'almanac_emit: day detail failed - {error}')
+                self._fc_detail_warned = True
+            return None
+
+    def _today_history(self, config, now):
+        """ The station's own record for today's plate: the Tempest's rows from
+        the core's cached REST history (app.obsParser.api_data[device]['24Hrs'],
+        re-fetched by the parser with every obs_st; the same payload
+        _baro_series reads). No request of its own. Re-read at most every
+        HISTORY_REFRESH_SEC and only when the parser has a newer payload, never
+        on the 2 s tick. None when there is no record to show: REST services
+        off ([System] rest_api), no Tempest (an AIR + SKY station's 24 h history
+        is temperature-only, so its plate keeps the forecast-only today), or a
+        failed or malformed fetch. Never raises. """
+        response = None
+        try:
+            if not int(_cfg(config, 'System', 'rest_api') or 0):
+                return None
+            st = config['Station']
+            parser = getattr(self.app, 'obsParser', None)
+            api_data = getattr(parser, 'api_data', None) or {}
+            response = None
+            for dev, blob in api_data.items():
+                if str(dev) in (st['TempestID'], st['TempestSN']) and isinstance(blob, dict) and blob.get('24Hrs'):
+                    response = blob['24Hrs']
+                    break
+            if response is None:
+                return None
+            if response is self._hist_key or (self._hist is not None and now - self._hist_at < HISTORY_REFRESH_SEC):
+                return self._hist
+            rows = (response.json() or {}).get('obs')
+            if not isinstance(rows, list):
+                raise ValueError('24 h history has no obs list')
+            last = max((r[0] for r in rows if isinstance(r, list) and r and isinstance(r[0], (int, float))), default=None)
+            self._hist = {'rows': rows, 'nc_rain': bool(int(_cfg(config, 'System', 'nc_rain') or 0)),
+                          'stamp': [len(rows), last]} if last is not None else None
+            self._hist_key, self._hist_at, self._hist_warned = response, now, False
+        except Exception as error:                                       # noqa: BLE001
+            if not self._hist_warned:
+                Logger.warning(f'almanac_emit: station history unavailable - {error}')
+                self._hist_warned = True
+            self._hist = None
+            if response is not None:       # a bad payload is read once, not on every tick until the next one
+                self._hist_key, self._hist_at = response, now
+        return self._hist
 
     def _write_atomic(self, payload):
         """ Write temp file + os.replace so the HTML reader never observes a
@@ -1283,6 +1480,8 @@ class AlmanacEmitter:
                         self._fc_daily_current(now_local.strftime('%Y-%m-%d'), fc_snap.daily),
                         fc_low, fc_high)
 
+        fc_detail_rev = self._fc_detail_sync(fc_snap, fc_rows, now, tz, style, config)
+
         # Alerts expire between fetches, so the last-good raw features are
         # re-filtered here rather than trusted as processed at fetch time.
         alerts = (alerts_snap.alerts if alerts_snap.features is None
@@ -1335,6 +1534,10 @@ class AlmanacEmitter:
             'fcHourly':        list(fc_snap.hourly or ()),
             'fcStale':         (fc_snap.ts is None) or (now - fc_snap.ts) > FC_STALE_SEC,
             'fcAgeSec':        _age_sec(fc_snap.ts, now),   # since the last SUCCESSFUL fetch
+            # forecast.json (beside this file) holds the hourly day detail; this
+            # names the one written from THIS snapshot, so the page never pairs
+            # the band with a file a previous run left behind
+            'fcDetailRev':     fc_detail_rev,
 
             # Wind
             'windSpd':      _num(_idx(Obs.get('WindSpd'), 0)),
@@ -1409,6 +1612,10 @@ class AlmanacEmitter:
             'alertsAgeSec': _age_sec(alerts_snap.ts, now),
             'alertsAsOf':  (_clock(datetime.fromtimestamp(alerts_snap.ts, tz), style)
                             if (alerts_snap.ts and tz) else None),
+            # the same alerts, each with the window it covers and the
+            # station-local days it touches (the day-detail plate; the strip
+            # above keeps its own list)
+            'alertSpans':  self._alert_spans(alerts_snap.features or (), now, tz, style),
 
             # Moon
             'moonPhase':  _text(_idx(Astro.get('Phase'), 1)),

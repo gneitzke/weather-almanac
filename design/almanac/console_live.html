@@ -45,6 +45,17 @@
     --water-tint:     rgba(58, 94, 119, 0.07);
     --brass-tint:     rgba(143, 112, 42, 0.10);
     --verdigris-tint: rgba(76, 114, 99, 0.08);
+    /* day-detail plate (raised surface, scrim, the deepened soft ink its
+       small text needs: --ink-soft is 4.2:1 on paper, this is 5.0:1) */
+    --dd-surface:    #F5F1E8;
+    --dd-soft:       #6B6450;
+    --dd-brass-text: #7A6020;
+    --dd-edge:       rgba(38, 34, 24, 0.85);
+    --dd-scrim:      rgba(30, 26, 18, 0.46);
+    --dd-scrim-band: rgba(30, 26, 18, 0.20);
+    --dd-night-tint: rgba(38, 34, 24, 0.055);
+    --dd-wind-area:  rgba(76, 114, 99, 0.16);
+    --dd-lift: 0 22px 48px rgba(28, 22, 10, 0.30), 0 2px 6px rgba(28, 22, 10, 0.18);
     --moon-lit:   #EDE6D4;
     --moon-shade: rgba(38, 34, 24, 0.52);
     --grain-op:   0.55;
@@ -74,6 +85,15 @@
     --water-tint:     rgba(126, 166, 191, 0.09);
     --brass-tint:     rgba(198, 164, 78, 0.12);
     --verdigris-tint: rgba(127, 174, 153, 0.10);
+    --dd-surface:    #14171D;
+    --dd-soft:       #D2CDBB;
+    --dd-brass-text: #C6A44E;
+    --dd-edge:       rgba(248, 244, 234, 0.55);
+    --dd-scrim:      rgba(0, 0, 0, 0.62);
+    --dd-scrim-band: rgba(0, 0, 0, 0.30);
+    --dd-night-tint: rgba(0, 0, 0, 0.30);
+    --dd-wind-area:  rgba(127, 174, 153, 0.17);
+    --dd-lift: 0 22px 56px rgba(0, 0, 0, 0.70), 0 0 0 1px rgba(0, 0, 0, 0.5);
     --moon-lit:   #DDD6C2;
     --moon-shade: rgba(6, 8, 12, 0.74);
     --grain-op:   0.25;
@@ -102,6 +122,15 @@
       --water-tint:     rgba(126, 166, 191, 0.09);
       --brass-tint:     rgba(198, 164, 78, 0.12);
       --verdigris-tint: rgba(127, 174, 153, 0.10);
+      --dd-surface:    #14171D;
+      --dd-soft:       #D2CDBB;
+      --dd-brass-text: #C6A44E;
+      --dd-edge:       rgba(248, 244, 234, 0.55);
+      --dd-scrim:      rgba(0, 0, 0, 0.62);
+      --dd-scrim-band: rgba(0, 0, 0, 0.30);
+      --dd-night-tint: rgba(0, 0, 0, 0.30);
+      --dd-wind-area:  rgba(127, 174, 153, 0.17);
+      --dd-lift: 0 22px 56px rgba(0, 0, 0, 0.70), 0 0 0 1px rgba(0, 0, 0, 0.5);
       --moon-lit:   #DDD6C2;
       --moon-shade: rgba(6, 8, 12, 0.74);
       --grain-op:   0.25;
@@ -1052,6 +1081,122 @@
   .ol-glyph.cloud  { stroke: var(--ink-soft); opacity: 0.9; }
   .ol-glyph.storm  { stroke: none; fill: var(--brass); }
 
+  /* ———— Day detail · tap a day in the outlook band ————
+     A plate over the dimmed console: the day's story in a sentence, three
+     figures, and one strip that says WHEN (wind above, rain below, the
+     temperature along the hour axis). The band stays above the scrim, dimmed
+     less, with the chosen day left lit, so another day is one tap away.
+     No blur and no filters (the Pi's GPU), one 320 ms entrance, and the 20 s
+     line steps from a timer at 5 Hz: Blink draws a frame per change, and a
+     continuous animation would draw sixty a second for twenty seconds. */
+  .outlook .od[data-date] { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .outlook .od:focus-visible { outline: 2px solid var(--water); outline-offset: -2px; }
+  .dd-scrim { position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 40; background: var(--dd-scrim);
+              opacity: 0; transition: opacity 240ms ease-out; }
+  .dd-scrim.on { opacity: 1; }
+  .outlook.dd-on { position: relative; z-index: 41; }
+  .outlook.dd-on .od { position: relative; }
+  .outlook.dd-on .od::after { content: ""; position: absolute; left: 0; right: 0; top: -3px; bottom: 0;
+                              background: var(--dd-scrim-band); pointer-events: none; }
+  .outlook.dd-on .od.dd-lit::after { background: none; border-top: 3px solid var(--ink); }
+  .dd { position: absolute; left: 44px; right: 44px; top: 6px; bottom: 88px; z-index: 42;
+        display: flex; flex-direction: column; background: var(--dd-surface); color: var(--ink);
+        border: 1px solid var(--dd-edge); border-top: 0; box-shadow: var(--dd-lift);
+        opacity: 0; transform: translateY(10px);
+        transition: opacity 320ms cubic-bezier(0.16, 1, 0.3, 1), transform 320ms cubic-bezier(0.16, 1, 0.3, 1); }
+  .dd.on { opacity: 1; transform: none; }
+  .dd.off { transition: opacity 180ms ease-in; transform: none; }   /* exit fades in place, faster than it came */
+  .dd[hidden], .dd-scrim[hidden] { display: none; }
+  .dd:focus { outline: none; }
+  /* the masthead's scotch rule opens the plate */
+  .dd::before { content: ""; display: block; flex: 0 0 auto; height: 6px;
+                border-top: 3px solid var(--ink); border-bottom: 1px solid var(--ink); }
+  .dd-head { display: flex; align-items: center; gap: 16px; flex: 0 0 auto; min-height: 62px;
+             padding: 8px 14px 8px 26px; border-bottom: 1px solid var(--rule); }
+  .dd-day { font-size: 32px; font-weight: 800; line-height: 1; letter-spacing: -0.005em; white-space: nowrap; }
+  .dd-date { font-family: var(--sans); font-size: 16px; font-weight: 600; color: var(--dd-soft); letter-spacing: 0.04em; white-space: nowrap; }
+  .dd-cond { font-family: var(--sans); font-size: 16px; display: flex; align-items: center; gap: 8px; white-space: nowrap;
+             border-left: 1px solid var(--rule); padding-left: 16px; }
+  .dd-cond:empty { display: none; }
+  .dd-grow { flex: 1; }
+  .dd-status { font-family: var(--sans); font-size: 13px; font-weight: 800; letter-spacing: 0.14em;
+               text-transform: uppercase; color: var(--accent); white-space: nowrap; }
+  .dd-dismiss { font-family: var(--sans); font-size: 14px; font-weight: 800; letter-spacing: 0.16em; text-transform: uppercase;
+                color: var(--ink); background: none; border: 1px solid var(--rule); min-height: 44px; min-width: 112px;
+                padding: 0 18px; cursor: pointer; touch-action: manipulation; }
+  .dd-dismiss:active { background: var(--ink); color: var(--dd-surface); border-color: var(--ink); }
+  .dd-dismiss:focus-visible { outline: 2px solid var(--water); outline-offset: 2px; }
+  .dd-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; padding: 12px 26px 6px; }
+  .dd-lede { font-size: 26px; font-weight: 700; line-height: 1.18; letter-spacing: -0.005em; text-wrap: balance; flex: 0 0 auto; }
+  .dd-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 12px; flex: 0 0 auto; }
+  .dd-facts > div { padding-left: 20px; border-left: 1px solid var(--rule-faint); min-width: 0; }
+  .dd-facts > div:first-child { padding-left: 0; border-left: 0; }
+  .dd-k { font-family: var(--sans); font-size: 13px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; color: var(--dd-soft); }
+  .dd-fig { display: flex; align-items: baseline; gap: 7px; margin-top: 3px; white-space: nowrap; }
+  .dd-fig b { font-size: 50px; font-weight: 800; line-height: 0.92; letter-spacing: -0.01em; }
+  .dd-fig .u { font-family: var(--sans); font-size: 16px; font-weight: 700; color: var(--dd-soft); }
+  .dd-fig.rain b { color: var(--water); }
+  .dd-fig.wind b { color: var(--verdigris); }
+  .dd-note { font-family: var(--sans); font-size: 15px; line-height: 1.3; color: var(--dd-soft); margin-top: 5px; }
+  .dd-note b { color: var(--ink); font-weight: 700; }
+  .dd-strip { flex: 1 1 auto; min-height: 0; margin-top: 10px; position: relative; }
+  .dd-strip > svg { position: absolute; left: 0; top: 0; display: block; }
+  .dd-gone { flex: 1 1 auto; margin-top: 14px; display: flex; flex-direction: column; justify-content: center; gap: 8px;
+             border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
+  .dd-gone .big { font-size: 22px; font-weight: 700; }
+  .dd-gone .dd-note { margin-top: 0; }
+  .dd-count { position: relative; flex: 0 0 auto; height: 4px; border-top: 1px solid var(--rule-faint); }
+  .dd-count i { position: absolute; left: 0; top: -1px; width: 100%; height: 3px; background: var(--accent);
+                transform-origin: left center; transform: scaleX(0); }
+  .dd-night { fill: var(--dd-night-tint); }
+  .dd-hatch { stroke: var(--rule); stroke-width: 1; }
+  /* today: what the station recorded is solid, what is forecast is dotted or
+     lighter, the hero curve's own language (solid observed, dotted forecast) */
+  .dd-gust.fc  { stroke-width: 2.4; stroke-dasharray: 0.5 5.5; }
+  .dd-area.fc  { opacity: 0.5; }
+  .dd-bar.fc   { opacity: 0.45; }
+  .dd-arrow.fc { opacity: 0.6; }
+  /* the day's alerts: one row of chips in the strip's own tone language
+     (event in its tone over its tint, the pennant), then rails on the chart */
+  .dd-alerts { display: flex; align-items: center; gap: 12px; margin-top: 10px; flex: 0 0 auto;
+               min-height: 28px; white-space: nowrap; overflow: hidden; font-family: var(--sans); }
+  .dd-al { display: inline-flex; align-items: center; gap: 8px; min-width: 0; flex: 0 1 auto;
+           padding: 4px 11px 4px 9px; color: var(--al); background: var(--al-tint); }
+  .dd-al svg { flex: none; }
+  .dd-al b { font-size: 13.5px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; flex: none; }
+  .dd-al span { font-size: 14px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .dd-al-more, .dd-al-asof { font-size: 13px; font-weight: 700; color: var(--dd-soft); letter-spacing: 0.04em; flex: none; }
+  .dd-alerts.stale .dd-al { opacity: 0.6; }
+  .dd-rail      { stroke-width: 4; }
+  .dd-rail.open { stroke-dasharray: 9 5; }
+  .dd-legend  { fill: var(--dd-soft); font-family: var(--sans); font-size: 12.5px; font-weight: 700; letter-spacing: 0.02em; }
+  .dd-grid  { stroke: var(--rule-faint); stroke-width: 1; }
+  .dd-sep   { stroke: var(--rule); stroke-width: 1; }
+  .dd-base  { stroke: var(--ink); stroke-width: 1; }
+  .dd-ax    { fill: var(--dd-soft); font-family: var(--sans); font-size: 13px; font-weight: 600; }
+  .dd-ax.b  { fill: var(--ink); font-weight: 700; }
+  .dd-lane  { fill: var(--dd-soft); font-family: var(--sans); font-size: 12.5px; font-weight: 800; letter-spacing: 1.6px; }
+  .dd-t     { fill: var(--accent); font-family: var(--serif); font-size: 18px; font-weight: 800; }
+  /* forecast figures go lighter in weight, not in colour: faded text fails on paper */
+  .dd-t.fc  { font-weight: 500; }
+  .dd-sun   { fill: none; stroke: var(--brass); stroke-width: 1.6; stroke-linecap: round; }
+  .dd-sunl  { fill: var(--dd-brass-text); font-family: var(--sans); font-size: 13px; font-weight: 700; }
+  .dd-area  { fill: var(--dd-wind-area); }
+  .dd-gust  { fill: none; stroke: var(--verdigris); stroke-width: 2.6; stroke-linejoin: round; stroke-linecap: round; }
+  .dd-arrow { fill: none; stroke: var(--verdigris); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .dd-pk    { fill: var(--dd-surface); stroke: var(--verdigris); stroke-width: 2.2; }
+  .dd-lw    { fill: var(--verdigris); font-family: var(--sans); font-size: 14px; font-weight: 700; }
+  .dd-lr    { fill: var(--water); font-family: var(--sans); font-size: 14px; font-weight: 700; }
+  .dd-lt    { fill: var(--accent); font-family: var(--sans); font-size: 14px; font-weight: 700; }
+  .dd-bar   { fill: var(--water); }
+  .dd-brk   { fill: none; stroke: var(--water); stroke-width: 1.5; }
+  .dd-now   { stroke: var(--accent); stroke-width: 2; }
+  .dd-dry   { fill: var(--dd-soft); font-family: var(--sans); font-size: 14.5px; }
+  .dd-knock { paint-order: stroke; stroke: var(--dd-surface); stroke-width: 5px; stroke-linejoin: round; }
+  @media (prefers-reduced-motion: reduce) {
+    .dd, .dd.off, .dd-scrim { transition: opacity 120ms linear; transform: none; }
+  }
+
   .foot { flex: 0 0 auto; padding-top: 6px; display: none; }
   :root[data-tabs="on"] .foot { display: block; }
   .tabs { display: flex; align-items: baseline; gap: 26px; padding-top: 7px; }
@@ -1491,6 +1636,18 @@
       <span class="foot-station">Seattle, WA · 47.61° N · 122.33° W</span>
     </div>
   </footer>
+
+  <!-- ————— DAY DETAIL (a tap on a day in the outlook band) ————— -->
+  <div class="dd-scrim" id="dd-scrim" hidden></div>
+  <section class="dd" id="dd" role="dialog" aria-modal="true" aria-labelledby="dd-day" aria-describedby="dd-body" tabindex="-1" hidden>
+    <header class="dd-head">
+      <h2 class="dd-day" id="dd-day"></h2><span class="dd-date" id="dd-date"></span><span class="dd-cond" id="dd-cond"></span>
+      <span class="dd-grow"></span><span class="dd-status" id="dd-status"></span>
+      <button type="button" class="dd-dismiss" id="dd-dismiss">Dismiss</button>
+    </header>
+    <div class="dd-body" id="dd-body"></div>
+    <div class="dd-count" aria-hidden="true"><i id="dd-count"></i></div>
+  </section>
 </div>
 
 <script>
@@ -1530,6 +1687,7 @@
      1. Screen switching  (touch + click)
   ════════════════════════════════════════════════════════════ */
   function activate(id) {
+    if (id !== "s-obs" && typeof ddCovers === "function" && ddCovers()) ddClose();    /* another screen takes the panel: the plate goes */
     document.querySelector(".page").dataset.screen = id;
     var ol = $("outlook");
     if (ol) ol.style.display = id === "s-obs" ? "" : "none";
@@ -2024,7 +2182,8 @@
     if (!motion || !rainArt) return;
     var m = motion, g = $("raingauge"), fps = MOTION_FPS[m.st.tier];
     if (!g.getAnimations) return;                    /* no Web Animations: the browser's own rate */
-    var shown = !document.hidden && $("s-obs").classList.contains("active");
+    /* the day-detail plate covers the gauge: nothing it draws can be seen */
+    var shown = !document.hidden && $("s-obs").classList.contains("active") && !ddCovers();
     if (!shown) {
       /* off screen is no evidence: the dwell starts over once the gauge is seen again */
       if (m.st.active || m.st.healthy !== null) m.st = Object.assign({}, m.st, { active: false, healthy: null });
@@ -2054,7 +2213,7 @@
     var m = motion, g = $("raingauge"), now = performance.now(), prev = m.st.tier, fps = MOTION_FPS[prev];
     var perf = radarIntent.panel && data.perf && typeof data.perf === "object" && data.ts !== m.perfTs ? data.perf : null;
     if (perf) m.perfTs = data.ts;
-    var active = g.classList.contains("rain-anim") && $("s-obs").classList.contains("active") && !document.hidden && !_reduceMotion;
+    var active = g.classList.contains("rain-anim") && $("s-obs").classList.contains("active") && !document.hidden && !_reduceMotion && !ddCovers();
     var late = fps > 0 && fps < 60 ? motionLate(m.ticks, 1000 / fps) : fps === 60 ? motionLate(m.gaps) : null;
     if (late !== null || !active) { m.gaps = []; m.ticks = []; }   /* no verdict yet: keep collecting */
     /* the first verdict after a tier change measures the change itself
@@ -2724,7 +2883,13 @@
               + (inches ? '"' : '<small>mm</small>') + '</span>';
         }
       }
-      html += '<div class="od' + (today ? " today" : "") + '">'
+      /* a day with a date opens the day-detail plate (delegated listener on
+         #ol-row, so the rebuild below never drops it) */
+      var dated = typeof d.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d.date), dp = dated ? ddDateParts(d.date) : null;
+      html += '<div class="od' + (today ? " today" : "") + '"'
+            + (dated ? ' data-date="' + d.date + '" role="button" tabindex="0" aria-expanded="false" aria-label="'
+                       + (today ? "Today" : dp ? dp.weekday : d.day) + ", high " + d.hi + "\u00B0, low " + d.lo + '\u00B0: the day in detail"' : "")
+            + '>'
             +   '<div class="od-day">' + (today ? "TODAY" : d.day) + '</div>'
             +   '<div class="od-hi">' + d.hi + '<span class="dg">\u00B0</span>' + _olIcon(_olKind(d.code, d.gust)) + '</div>'
             +   '<div class="od-bar"><span class="fill" style="left:' + L + '%;right:' + R + '%"></span>' + nowDot + '</div>'
@@ -2733,6 +2898,7 @@
     });
     row.innerHTML = html;
     band.hidden = false;
+    ddSyncBand();                      /* the lit day survives the rebuild */
     /* snap fills to whole pixels - %-positioning lands on fractions of a px
        (1% of a 146px column = 1.46px) and at 170ppi 1:1 that soft edge shows */
     row.querySelectorAll(".od-bar").forEach(function (bar) {
@@ -2749,6 +2915,528 @@
       }
     });
   }
+
+  /* ———— Day detail: the plate a tap on the outlook band opens ————
+     forecast.json (written by the engine beside wx.json, DATA_CONTRACT.md)
+     carries each day's hourly series and the words, built by fixed rules from
+     the same numbers. The page only draws: the figures it prints come from the
+     band's own row, so the plate can never contradict the band, and it is
+     fetched only on open or when wx.json's fcDetailRev names a new one.
+     Touch: a touch inside restarts the 20 s; another day in the band switches
+     and restarts; the lit day again, the scrim (after 350 ms) or Escape
+     closes; there is no hold. A new alert, another screen, or the band itself
+     going away closes it too. Data arriving redraws in place, never restarts. */
+  var DD_MS = 20000, DD_TICK_MS = 200, DD_GUARD_MS = 350, DD_OLD_SEC = 6 * 3600, DD_RETRY_MS = 30000;
+  var DD_WINDY_KMH = 45;          /* the band's own wind-story threshold (_olKind) */
+  var DD_WORD = { sun: "Clear", partly: "Partly cloudy", cloud: "Cloudy", fog: "Fog", rain: "Rain", snow: "Snow",
+                  storm: "Thunderstorms", windrain: "Rain", windsnow: "Snow", wind: "Windy" };
+  var DD_DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  var DD_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
+                   "October", "November", "December"];
+  var dd = { open: false, date: null, t0: 0, openedAt: 0, timer: 0, hideTimer: 0, alertKeys: [], drawKey: null,
+             doc: null, fetching: null, failedRev: null, failedAt: 0, opener: null };
+  function ddCovers() { return !!(dd && dd.open); }
+
+  /* the console's wind unit, from km/h (the band's gust is km/h by design) */
+  function ddWindFromKmh(kmh, unit) {
+    if (!isNum(kmh)) return null;
+    var u = String(unit || "mph").toLowerCase();
+    if (u === "bft") {
+      var ms = kmh / 3.6, B = [0.3, 1.6, 3.4, 5.5, 8.0, 10.8, 13.9, 17.2, 20.8, 24.5, 28.5, 32.7];
+      for (var i = 0; i < B.length; i++) if (ms < B[i]) return i;
+      return 12;
+    }
+    var f = { "mph": 0.621371, "lfm": 0.621371, "km/h": 1, "kph": 1, "kts": 0.539957, "kn": 0.539957,
+              "m/s": 1 / 3.6, "mps": 1 / 3.6 }[u];
+    return Math.round(kmh * (f || 0.621371));
+  }
+  function ddWindLabel(unit) {
+    var u = String(unit || "mph").toLowerCase();
+    return { "kph": "km/h", "mps": "m/s", "kn": "kts", "lfm": "mph" }[u] || u;
+  }
+  function ddGustText(v, label) { return label === "bft" ? "force " + v : v + " " + label; }
+  /* the band's rain unit: inches, or millimetres for any metric console */
+  function ddInches(data) { return (data.rainUnit || "in") === "in"; }
+  function ddAmount(v, inches) { return v.toFixed(inches ? 2 : 1); }
+
+  /* without hourly data: one plain sentence from the band's own row */
+  function ddFallbackLede(row, data) {
+    var kind = _olKind(row.code, row.gust), s = DD_WORD[kind] || "Forecast";
+    var inches = ddInches(data), wet = /rain|snow|storm/.test(kind || "");
+    if (wet && isNum(row.qpf) && row.qpf >= (inches ? 0.005 : 0.05))
+      s += ", about " + ddAmount(row.qpf, inches) + (inches ? " in" : " mm");
+    var label = ddWindLabel(data.windUnit), g = ddWindFromKmh(row.gust, data.windUnit);
+    if (isNum(g) && row.gust >= DD_WINDY_KMH) s += (kind === "wind" ? ", gusts to " : ", with gusts to ") + ddGustText(g, label);
+    return s + ".";
+  }
+  function ddCondHTML(row) {
+    var kind = _olKind(row.code, row.gust);
+    if (!kind) return "";
+    var word = DD_WORD[kind] + (/^wind(rain|snow)$/.test(kind) ? ", windy" : "");
+    return _olIcon(kind) + "<span>" + word + "</span>";
+  }
+  function ddDateParts(iso) {          /* the station's calendar date, never the viewer's clock */
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+    if (!m) return null;
+    var d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+    return { weekday: DD_DAYS[d.getUTCDay()], label: (+m[3]) + " " + DD_MONTHS[+m[2] - 1] };
+  }
+  function ddAgeText(sec) {
+    if (!isNum(sec)) return null;
+    var min = Math.round(sec / 60);
+    if (min < 90) return min <= 1 ? "a minute ago" : min + " minutes ago";
+    var h = Math.round(sec / 3600);
+    return h + " hours ago";
+  }
+  function ddEsc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; });
+  }
+  function ddRow(data, date) {
+    var rows = data && Array.isArray(data.fcDaily) ? data.fcDaily : [];
+    for (var i = 0; i < rows.length; i++) if (rows[i] && rows[i].date === date) return rows[i];
+    return null;
+  }
+  /* the alerts whose own window touches this station-local day (alertSpans:
+     the engine lists each alert's days), most severe first */
+  var DD_TONE = { accent: ["--accent", "--accent-tint", "--accent"], brass: ["--brass", "--brass-tint", "--dd-brass-text"],
+                  water: ["--water", "--water-tint", "--water"], verdigris: ["--verdigris", "--verdigris-tint", "--verdigris"] };
+  function ddDayAlerts(data, date) {
+    return (data && Array.isArray(data.alertSpans) ? data.alertSpans : []).filter(function (a) {
+      return a && Array.isArray(a.days) && a.days.indexOf(date) >= 0 && isNum(a.start);
+    });
+  }
+  function ddAlertRefs(a) { return a.refs && a.refs.length ? a.refs : [a.event + "|" + a.start]; }
+  function ddAlertsHTML(alerts, data) {
+    if (!alerts.length) return "";
+    var shown = alerts.slice(0, 2), more = alerts.length - shown.length;
+    return '<div class="dd-alerts' + (data.alertsStale ? " stale" : "") + '" role="list" aria-label="Alerts for this day">' +
+      shown.map(function (a) {
+        var t = DD_TONE[a.tone] || DD_TONE.verdigris;
+        return '<span class="dd-al" role="listitem" style="--al: var(' + t[2] + '); --al-tint: var(' + t[1] + ')">' +
+          '<svg width="11" height="13" viewBox="0 0 13 15" aria-hidden="true"><line x1="1.6" y1="0" x2="1.6" y2="15" stroke="currentColor" stroke-width="2"/><polygon points="3,1 12,4.6 3,8" fill="currentColor"/></svg>' +
+          '<b>' + ddEsc(a.event) + '</b><span>' + ddEsc(a.whenText || "") + '</span></span>';
+      }).join("") +
+      (more > 0 ? '<span class="dd-al-more">+' + more + ' more</span>' : "") +
+      (data.alertsStale ? '<span class="dd-al-asof">as of ' + ddEsc(data.alertsAsOf || "—") + '</span>' : "") + '</div>';
+  }
+  function ddAlertKeys(data) { return (data && Array.isArray(data.alerts) ? data.alerts : []).map(function (a) { return a && a.event; }); }
+  function ddAvailable(data) {
+    var ol = $("outlook");
+    return !!ol && !ol.hidden && $("s-obs").classList.contains("active") && !!data && !data.fcStale &&
+           Array.isArray(data.fcDaily) && data.fcDaily.length >= 3;
+  }
+  /* a forecast.json the page may draw: this revision, and the shape it needs */
+  function ddValidDoc(doc, rev) {
+    return !!doc && typeof doc === "object" && doc.version === 1 && doc.rev === rev && Array.isArray(doc.days);
+  }
+  function ddDayOf(doc, date) {
+    if (!doc) return null;
+    for (var i = 0; i < doc.days.length; i++) {
+      var d = doc.days[i];
+      if (!d || d.date !== date) continue;
+      if (d.hourly !== true || !isNum(d.start) || !isNum(d.end) || d.end <= d.start ||
+          !Array.isArray(d.inst) || !Array.isArray(d.intv) || !Array.isArray(d.ticks) || !d.facts || !d.marks) return null;
+      return d;
+    }
+    return null;
+  }
+
+  /* ——— the strip: wind above, rain below, the hour axis and temperatures ——— */
+  function ddStrip(day, W, H, nowTs, live, alerts) {
+    var x0 = 58, x1 = W - 4, span = day.end - day.start;
+    function X(t) { return x0 + (t - day.start) / span * (x1 - x0); }
+    function f(v) { return (+v).toFixed(1); }
+    /* one 7 px rail per alert (up to three) between the sun row and the lanes */
+    var rails = (alerts || []).slice(0, 3), top = 20 + (rails.length ? rails.length * 7 + 7 : 0);
+    var base = H - 46, gap = 10, wH = Math.round((base - top - gap) * 0.58);
+    var wTop = top, wBot = top + wH, rTop = wBot + gap, rBot = base;
+    var today = !!day.today && isNum(nowTs) && nowTs > day.start && nowTs < day.end;
+    var from = today ? nowTs : day.start;
+    /* today's own record (forecast.json days[].obs): drawn solid up to now;
+       the forecast after it dotted or lighter */
+    var obs = today && day.obs && Array.isArray(day.obs.intv) ? day.obs : null;
+    var fc = today ? " fc" : "";
+    var s = '<svg width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Wind and rain hour by hour">';
+    function rect(a, b, cls) { return '<rect class="' + cls + '" x="' + f(a) + '" y="' + top + '" width="' + f(Math.max(0, b - a)) + '" height="' + (base - top) + '"/>'; }
+    var sun = day.sun && isNum(day.sun.rise) && isNum(day.sun.set) ? day.sun : null;
+    if (sun) { s += rect(X(day.start), X(sun.rise), "dd-night") + rect(X(sun.set), X(day.end), "dd-night"); }
+    /* the alerts: which hours each covers. The most severe tints its hours
+       behind the lanes; every one gets a rail in its tone, dashed when the
+       alert has no end time (until further notice) */
+    rails.forEach(function (a, i) {
+      var t = DD_TONE[a.tone] || DD_TONE.verdigris;
+      var ra = X(clamp(a.start, day.start, day.end)), rb = X(isNum(a.end) ? clamp(a.end, day.start, day.end) : day.end);
+      if (rb - ra < 1) return;
+      if (i === 0) s += '<rect class="dd-al-tint" x="' + f(ra) + '" y="' + top + '" width="' + f(rb - ra) + '" height="' + (base - top) + '" style="fill:var(' + t[1] + ')"/>';
+      var y = 25 + i * 7;
+      s += '<line class="dd-rail' + (isNum(a.end) ? "" : " open") + '" x1="' + f(ra) + '" x2="' + f(rb) + '" y1="' + y + '" y2="' + y + '" style="stroke:var(' + t[0] + ')"/>';
+    });
+    /* hatched: hours with nothing to show, never mistaken for night. Without
+       a station record that is the whole of today so far; with one, only its
+       gaps (an outage stays a gap: nothing is drawn across it) */
+    if (today) {
+      s += '<defs><pattern id="dd-hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">' +
+           '<line class="dd-hatch" x1="0" y1="0" x2="0" y2="7"/></pattern></defs>';
+      (obs ? (Array.isArray(obs.gaps) ? obs.gaps : []) : [[day.start, nowTs]]).forEach(function (g) {
+        if (isNum(g[0]) && isNum(g[1]) && g[1] > g[0])
+          s += '<rect fill="url(#dd-hatch)" x="' + f(X(g[0])) + '" y="' + top + '" width="' + f(X(Math.min(g[1], nowTs)) - X(g[0])) + '" height="' + (base - top) + '"/>';
+      });
+    }
+    day.ticks.forEach(function (k) { s += '<line class="dd-grid" x1="' + f(X(k[0])) + '" x2="' + f(X(k[0])) + '" y1="' + top + '" y2="' + base + '"/>'; });
+    if (sun) {
+      [[sun.rise, sun.riseLabel, 1], [sun.set, sun.setLabel, -1]].forEach(function (m) {
+        var x = X(m[0]), g = '<g class="dd-sun" transform="translate(' + f(x) + ' 9)"><circle r="2.5"/>';
+        for (var i = 0; i < 8; i++) { var a = i * Math.PI / 4;
+          g += '<path d="M' + f(Math.cos(a) * 4.3) + ' ' + f(Math.sin(a) * 4.3) + 'L' + f(Math.cos(a) * 6.5) + ' ' + f(Math.sin(a) * 6.5) + '"/>'; }
+        s += g + '</g><text class="dd-sunl" x="' + f(x + 11 * m[2]) + '" y="14" text-anchor="' + (m[2] > 0 ? "start" : "end") + '">' + ddEsc(m[1]) + '</text>';
+      });
+    }
+    s += '<text class="dd-lane" x="0" y="' + (wTop + 16) + '">WIND</text><text class="dd-lane" x="0" y="' + (rTop + 16) + '">RAIN</text>';
+    s += '<line class="dd-sep" x1="' + x0 + '" x2="' + x1 + '" y1="' + (wBot + gap / 2) + '" y2="' + (wBot + gap / 2) + '"/>';
+
+    /* wind: sustained (instants) as a shaded area, gusts (the hour BEFORE
+       each stamp) as a line through each hour's middle */
+    var wmax = isNum(day.scale && day.scale.wind) && day.scale.wind > 0 ? day.scale.wind : 40;
+    var wZero = wBot - 20;             /* the lane's floor; the direction arrows get the row under it */
+    function WY(v) { return wZero - clamp(v / wmax, 0, 1) * (wZero - wTop - 22); }
+    var sus = day.inst.filter(function (p) { return isNum(p[2]) && p[0] >= from - 3600; })
+                      .map(function (p) { return [X(Math.max(p[0], from)), WY(p[2])]; });
+    var gus = day.intv.filter(function (p) { return isNum(p[3]) && p[0] > from; })
+                      .map(function (p) { return [X(Math.max(p[0] - 1800, from)), WY(p[3])]; });
+    if (sus.length > 1) s += '<path class="dd-area' + fc + '" d="' + smooth(sus) + ' L ' + f(sus[sus.length - 1][0]) + ' ' + wZero + ' L ' + f(sus[0][0]) + ' ' + wZero + ' Z"/>';
+    if (gus.length > 1) s += '<path class="dd-gust' + fc + '" d="' + smooth(gus) + '"/>';
+    /* the record: each hour's mean wind and strongest gust at the middle of
+       the part of the hour on record; a missing hour breaks the line */
+    var rec = { avg: [[]], gust: [[]] };
+    if (obs) obs.intv.forEach(function (p) {
+      var a = p[0] - 3600, b = Math.min(p[0], nowTs), x = X((a + b) / 2);
+      ["avg", "gust"].forEach(function (k, i) {
+        var v = p[2 + i], runs = rec[k];
+        if (isNum(v) && b > a) runs[runs.length - 1].push([x, WY(v)]);
+        else if (runs[runs.length - 1].length) runs.push([]);
+      });
+    });
+    rec.avg.forEach(function (run) {
+      if (run.length === 1) run = [[run[0][0] - 4, run[0][1]], [run[0][0] + 4, run[0][1]]];
+      if (run.length > 1) s += '<path class="dd-area" d="' + smooth(run) + ' L ' + f(run[run.length - 1][0]) + ' ' + wZero + ' L ' + f(run[0][0]) + ' ' + wZero + ' Z"/>';
+    });
+    rec.gust.forEach(function (run) {
+      if (run.length === 1) run = [[run[0][0] - 4, run[0][1]], [run[0][0] + 4, run[0][1]]];
+      if (run.length > 1) s += '<path class="dd-gust" d="' + smooth(run) + '"/>';
+    });
+    if (obs) obs.intv.forEach(function (p) {
+      if (!isNum(p[4]) || (p[0] - 1800 - day.start) % 10800 !== 5400) return;
+      s += '<g transform="translate(' + f(X(p[0] - 1800)) + ' ' + (wBot - 9) + ') rotate(' + ((p[4] + 180) % 360) + ')"><path class="dd-arrow" d="M0 7V-6M-3.6 -2 0 -6.5 3.6 -2"/></g>';
+    });
+    day.inst.forEach(function (p) {          /* direction: the way the air moves, every 3 h */
+      if (!isNum(p[3]) || p[0] < from || (p[0] - day.start) % 10800 !== 3600) return;
+      s += '<g transform="translate(' + f(X(p[0])) + ' ' + (wBot - 9) + ') rotate(' + ((p[3] + 180) % 360) + ')"><path class="dd-arrow' + fc + '" d="M0 7V-6M-3.6 -2 0 -6.5 3.6 -2"/></g>';
+    });
+    /* peaks: the label sits ABOVE its marker, the line's highest point, so
+       nothing of the line can run through it. On today the record's peak and
+       the forecast's are both marked; only the higher one is labelled. The
+       record's label names its time only while the main screen's max gust
+       still matches it (live.windMax), so the two never disagree */
+    var g = day.marks.gust, pk = obs && obs.peak && isNum(obs.peak.value) && isNum(obs.peak.t) && obs.peak.kmh >= 20 ? obs.peak : null;
+    var gOk = g && isNum(g.t0) && isNum(g.t1) && isNum(g.value) && g.t1 > from;
+    function peakMark(x, v, label, dotted) {
+      var cy = WY(v), lx = clamp(x, x0 + 70, x1 - 70);
+      return '<circle class="dd-pk"' + (dotted ? ' style="stroke-dasharray:1.5 2.5"' : '') + ' cx="' + f(x) + '" cy="' + f(cy) + '" r="4.5"/>' +
+             (label ? '<text class="dd-lw dd-knock" x="' + f(lx) + '" y="' + f(cy - 10) + '" text-anchor="middle">' + ddEsc(label) + '</text>' : '');
+    }
+    if (pk) {
+      var hourEnd = Math.ceil((pk.t - day.start) / 3600) * 3600 + day.start;
+      var px = X((hourEnd - 3600 + Math.min(hourEnd, nowTs)) / 2);
+      var matches = live && isNum(live.windMax) && Math.round(live.windMax) === pk.value;
+      var unitTxt = (day.facts && day.facts.wind && day.facts.wind.unit) || "";
+      var pkLabel = (unitTxt === "bft" ? "force " + pk.value : pk.value + " " + unitTxt) + (matches ? ", " + pk.label : "");
+      s += peakMark(px, pk.value, !gOk || pk.value >= g.value ? pkLabel : null, false);
+    }
+    if (gOk) s += peakMark(X(Math.max((g.t0 + g.t1) / 2, from)), g.value, !pk || g.value > pk.value ? g.label : null, today);
+
+    /* rain: each bar spans the hour it fell in */
+    var rmax = isNum(day.scale && day.scale.rain) && day.scale.rain > 0 ? day.scale.rain : 0.1;
+    var laneH = rBot - rTop - 16, wet = false;
+    day.intv.forEach(function (p) {
+      if (!isNum(p[1]) || p[1] <= 0 || p[0] <= from) return;
+      wet = true;
+      var a = X(Math.max(p[0] - 3600, from)) + 2, b = X(p[0]) - 2, hh = Math.max(2, clamp(p[1] / rmax, 0, 1) * laneH);
+      s += '<rect class="dd-bar' + fc + '" x="' + f(a) + '" y="' + f(rBot - hh) + '" width="' + f(Math.max(1, b - a)) + '" height="' + f(hh) + '"/>';
+    });
+    var recWet = false;
+    if (obs) obs.intv.forEach(function (p) {
+      if (!isNum(p[1]) || p[1] <= 0) return;
+      recWet = true;
+      var a = X(p[0] - 3600) + 2, b = X(Math.min(p[0], nowTs)) - 2, hh = Math.max(2, clamp(p[1] / rmax, 0, 1) * laneH);
+      s += '<rect class="dd-bar" x="' + f(a) + '" y="' + f(rBot - hh) + '" width="' + f(Math.max(1, b - a)) + '" height="' + f(hh) + '"/>';
+    });
+    var r = day.marks.rain;
+    if (r && isNum(r.t0) && isNum(r.t1) && r.t1 > from) {
+      var ra = X(Math.max(r.t0, from)) + 2, rb = X(r.t1) - 2, by = rTop + 3, est = String(r.label).length * 7.3;
+      s += '<path class="dd-brk" d="M' + f(ra) + ' ' + (by + 6) + 'V' + by + 'H' + f(rb) + 'V' + (by + 6) + '"/>';
+      s += rb + 8 + est < x1
+        ? '<text class="dd-lr dd-knock" x="' + f(rb + 8) + '" y="' + (by + 10) + '">' + ddEsc(r.label) + '</text>'
+        : '<text class="dd-lr dd-knock" x="' + f(ra - 8) + '" y="' + (by + 10) + '" text-anchor="end">' + ddEsc(r.label) + '</text>';
+    }
+    if (!wet && x1 - X(from) > 120) s += '<text class="dd-dry" x="' + f((X(from) + x1) / 2) + '" y="' + (rBot - 12) + '" text-anchor="middle">No rain expected</text>';
+
+    s += '<line class="dd-base" x1="' + x0 + '" x2="' + x1 + '" y1="' + base + '" y2="' + base + '"/>';
+    if (today) {
+      var nx = X(nowTs);
+      s += '<line class="dd-now" x1="' + f(nx) + '" x2="' + f(nx) + '" y1="' + top + '" y2="' + (base + 4) + '"/>';
+      if (obs) {
+        if (nx - x0 > 80) s += '<text class="dd-legend dd-knock" x="' + f(nx - 7) + '" y="' + (top + 14) + '" text-anchor="end">recorded</text>';
+        if (x1 - nx > 80) s += '<text class="dd-legend dd-knock" x="' + f(nx + 7) + '" y="' + (top + 14) + '" text-anchor="start">forecast</text>';
+      } else s += '<text class="dd-lt dd-knock" x="' + f(nx - 6) + '" y="' + (top + 14) + '" text-anchor="end">now</text>';
+    }
+    /* the hour axis, and the temperature AT each mark (instants) */
+    var temps = {}, seen = {};
+    day.inst.forEach(function (p) { if (isNum(p[1])) temps[p[0]] = p[1]; });
+    if (obs && Array.isArray(obs.temps)) obs.temps.forEach(function (p) { if (isNum(p[1])) seen[p[0]] = p[1]; });
+    day.ticks.forEach(function (k, i) {
+      var last = i === day.ticks.length - 1, anc = i === 0 ? "start" : last ? "end" : "middle";
+      var bold = /^(midnight|noon|00:00|12:00)$/.test(k[1]);
+      s += '<text class="dd-ax' + (bold ? " b" : "") + '" x="' + f(X(k[0])) + '" y="' + (base + 17) + '" text-anchor="' + anc + '">' + ddEsc(k[1]) + '</text>';
+      if (!last && isNum(seen[k[0]]))
+        s += '<text class="dd-t" x="' + f(X(k[0])) + '" y="' + (base + 39) + '" text-anchor="' + anc + '">' + Math.round(seen[k[0]]) + '°</text>';
+      else if (!last && isNum(temps[k[0]]) && !(today && k[0] < from - 1800))
+        s += '<text class="dd-t' + (today ? " fc" : "") + '" x="' + f(X(k[0])) + '" y="' + (base + 39) + '" text-anchor="' + anc + '">' + Math.round(temps[k[0]]) + '°</text>';
+    });
+    s += '<text class="dd-lane" x="0" y="' + (base + 39) + '">TEMP</text>';
+    return s + '</svg>';
+  }
+
+  function ddFact(key, cls, value, unit, note) {
+    return '<div><div class="dd-k">' + key + '</div><div class="dd-fig' + (cls ? " " + cls : "") + '"><b>' + ddEsc(value) +
+           '</b><span class="u">' + ddEsc(unit) + '</span></div><div class="dd-note">' + ddEsc(note || "") + '</div></div>';
+  }
+
+  /* place the plate above the band, wherever the band sits (tabs on or off,
+     the alert strip up or down) */
+  function ddPlace() {
+    var page = document.querySelector(".page"), ol = $("outlook"), box = $("dd");
+    var bottom = Math.max(60, page.clientHeight - ol.offsetTop + 15) + "px";
+    if (box.style.bottom !== bottom) box.style.bottom = bottom;
+  }
+
+  function ddDraw() {
+    var data = lastData || {}, row = ddRow(data, dd.date);
+    if (!row) { ddClose(); return; }
+    ddPlace();
+    var rev = data.fcDetailRev, docOk = !!rev && ddValidDoc(dd.doc, rev);
+    var day = docOk ? ddDayOf(dd.doc, dd.date) : null;
+    var loading = !docOk && !!rev && dd.fetching === rev;
+    var today = !!row.today, parts = ddDateParts(row.date) || { weekday: row.day, label: "" };
+    var inches = ddInches(data), windLabel = day ? day.facts.wind.unit : ddWindLabel(data.windUnit);
+    var nowTs = isNum(data.ts) ? data.ts : Date.now() / 1000;
+    dd.drawKey = ddKey(data);
+
+    $("dd-day").textContent = today ? "Today" : parts.weekday;
+    $("dd-date").textContent = today ? parts.weekday + " " + parts.label : parts.label;
+    $("dd-cond").innerHTML = ddCondHTML(row);
+    $("dd-status").textContent = isNum(data.fcAgeSec) && data.fcAgeSec > DD_OLD_SEC
+      ? "Forecast " + Math.round(data.fcAgeSec / 3600) + " h old" : "";
+
+    /* the three figures: the band's numbers, the plate's notes */
+    var rainV, rainU, rainN;
+    if (today) {
+      var unitTxt = data.rainUnit || "in";
+      rainV = isNum(data.rainToday) ? data.rainToday.toFixed(unitTxt === "mm" ? 1 : 2) : "—";
+      rainU = unitTxt + " so far";
+      rainN = day ? day.facts.rain.note : (isNum(row.pp) ? row.pp + "% chance today" : "");
+    } else {
+      rainV = isNum(row.qpf) ? ddAmount(row.qpf, inches) : day ? day.facts.rain.hourlyTotal : "—";
+      rainU = inches ? "in" : "mm";
+      rainN = day ? day.facts.rain.note
+        : (isNum(row.pp) ? row.pp + "% chance" : "") + (loading ? "" : (isNum(row.pp) ? " · " : "") + "timing not known yet");
+    }
+    var windV, windN, windSoFar = false, rec = today && day && day.obs ? day.obs : null;
+    if (rec && isNum(data.windMax)) {
+      /* the main screen's own max gust; its time from the record only while
+         the record's peak is that same gust */
+      var pk = rec.peak, same = pk && Math.round(data.windMax) === pk.value;
+      windV = String(Math.round(data.windMax));
+      windSoFar = true;
+      windN = (same ? "at " + pk.label : "the day’s peak") +
+              (isNum(day.facts.wind.value) ? " · up to " + day.facts.wind.value + " later today" : "");
+    }
+    else if (day && isNum(day.facts.wind.value)) { windV = String(day.facts.wind.value); windN = day.facts.wind.note; }
+    else { var gv = ddWindFromKmh(row.gust, data.windUnit); windV = isNum(gv) ? String(gv) : "—"; windN = isNum(gv) ? "the day’s strongest gust" : ""; }
+    var lede = day && day.lede ? day.lede : ddFallbackLede(row, data);
+
+    var alerts = ddDayAlerts(data, dd.date);
+    var html = '<p class="dd-lede">' + ddEsc(lede) + '</p><div class="dd-facts">' +
+      ddFact("Rain", "rain", rainV, rainU, rainN) +
+      ddFact("Wind", "wind", windV, (windLabel === "bft" ? "Beaufort" : windLabel) + (windSoFar ? " gusts so far" : " gusts"), windN) +
+      ddFact("Temperature", "", row.hi + "°", "/ " + row.lo + "°", ddTempNote(row, day, data)) + '</div>' +
+      ddAlertsHTML(alerts, data);
+    if (day) html += '<div class="dd-strip" id="dd-strip"></div>';
+    else if (loading) html += '<div class="dd-strip"></div>';
+    else {
+      var age = ddAgeText(data.fcAgeSec);
+      html += '<div class="dd-gone"><div class="big">' + (docOk
+          ? "No hour-by-hour forecast for " + ddEsc(today ? "the rest of today" : parts.weekday) + " yet."
+          : "The hour-by-hour forecast isn’t available right now.") + '</div>' +
+        '<div class="dd-note">' + (age ? "The figures above are the day’s totals from the forecast fetched <b>" + ddEsc(age) + "</b>." : "The figures above are the day’s totals.") +
+        '</div></div>';
+    }
+    var body = $("dd-body");
+    body.innerHTML = html;
+    if (day) {
+      var strip = $("dd-strip"), W = strip.clientWidth, H = strip.clientHeight;
+      try { if (W > 200 && H > 110) strip.innerHTML = ddStrip(day, W, H, nowTs, { windMax: data.windMax }, alerts); }
+      catch (e) { strip.innerHTML = ""; }
+    }
+  }
+  /* today: the high and low so far as the main screen shows them (obsHigh,
+     obsLow and their times, live from wx.json); other days the plate's note */
+  function ddTempNote(row, day, data) {
+    if (row.today && isNum(data.obsHigh) && isNum(data.obsLow))
+      /* a range, low then high, so neither figure reads as the other */
+      return "so far " + Math.round(data.obsLow) + "°" + (data.obsLowTime ? " at " + data.obsLowTime : "") +
+             " to " + Math.round(data.obsHigh) + "°" + (data.obsHighTime ? " at " + data.obsHighTime : "");
+    return day ? day.facts.temp.note : "high and low only";
+  }
+  function ddKey(data) {
+    return JSON.stringify([dd.date, ddRow(data, dd.date), data.fcDetailRev, dd.doc && dd.doc.rev, dd.fetching,
+      isNum(data.fcAgeSec) ? Math.floor(data.fcAgeSec / 3600) : null, data.rainToday, data.rainUnit, data.windUnit,
+      data.windMax, data.obsHigh, data.obsHighTime, data.obsLow, data.obsLowTime,
+      ddDayAlerts(data, dd.date), !!data.alertsStale, data.alertsAsOf,
+      $("outlook").offsetTop]);
+  }
+
+  function ddFetch() {
+    var data = lastData || {}, rev = data.fcDetailRev;
+    if (!rev || ddValidDoc(dd.doc, rev) || dd.fetching === rev) return;
+    if (dd.failedRev === rev && performance.now() - dd.failedAt < DD_RETRY_MS) return;
+    dd.fetching = rev;
+    var ctl = window.AbortController ? new AbortController() : null;
+    var kill = setTimeout(function () { if (ctl) ctl.abort(); }, 8000);
+    fetch("forecast.json?rev=" + encodeURIComponent(rev), ctl ? { cache: "no-store", signal: ctl.signal } : { cache: "no-store" })
+      .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .then(function (doc) {
+        if (!ddValidDoc(doc, rev)) throw new Error("forecast.json is not revision " + rev);
+        dd.doc = doc; dd.failedRev = null;
+      })
+      .catch(function () { dd.failedRev = rev; dd.failedAt = performance.now(); })
+      .then(function () {
+        clearTimeout(kill);
+        if (dd.fetching === rev) dd.fetching = null;
+        if (dd.open) ddDraw();
+      });
+  }
+
+  function ddTick() {
+    clearTimeout(dd.timer);
+    if (!dd.open) return;
+    var frac = (performance.now() - dd.t0) / DD_MS;
+    if (frac >= 1) { ddClose(); return; }
+    $("dd-count").style.transform = "scaleX(" + frac.toFixed(4) + ")";
+    dd.timer = setTimeout(ddTick, DD_TICK_MS);
+  }
+  function ddRestart() { dd.t0 = performance.now(); ddTick(); }
+
+  function ddSyncBand() {
+    var ol = $("outlook");
+    if (!ol) return;
+    ol.classList.toggle("dd-on", dd.open);
+    ol.querySelectorAll(".od[data-date]").forEach(function (od) {
+      var lit = dd.open && od.getAttribute("data-date") === dd.date;
+      od.classList.toggle("dd-lit", lit);
+      od.setAttribute("aria-expanded", lit ? "true" : "false");
+    });
+  }
+
+  function ddOpen(date, opener) {
+    var data = lastData;
+    if (!ddAvailable(data) || !ddRow(data, date)) return;
+    clearTimeout(dd.hideTimer);
+    dd.open = true; dd.date = date; dd.openedAt = performance.now(); dd.alertKeys = ddAlertKeys(data);
+    dd.seen = {};
+    (Array.isArray(data.alertSpans) ? data.alertSpans : []).forEach(function (a) { ddAlertRefs(a).forEach(function (r) { dd.seen[r] = 1; }); });
+    dd.opener = opener || null;
+    var box = $("dd"), scrim = $("dd-scrim");
+    box.classList.remove("off");
+    box.hidden = false; scrim.hidden = false;
+    ddSyncBand();
+    ddFetch();
+    ddDraw();
+    void box.offsetWidth;                 /* commit the start pose, then ease in */
+    box.classList.add("on"); scrim.classList.add("on");
+    ddRestart();
+    if (typeof motionSync === "function") motionSync();   /* the rain gauge is covered: hold its motion */
+    try { $("dd-dismiss").focus({ preventScroll: true }); } catch (e) { $("dd-dismiss").focus(); }
+  }
+  function ddSwitch(date) {
+    if (!ddRow(lastData, date)) return;
+    dd.date = date;
+    ddSyncBand();
+    ddFetch();
+    ddDraw();
+    ddRestart();
+  }
+  function ddClose() {
+    if (!dd.open) return;
+    dd.open = false;
+    clearTimeout(dd.timer);
+    var box = $("dd"), scrim = $("dd-scrim"), hadFocus = box.contains(document.activeElement);
+    box.classList.add("off"); box.classList.remove("on"); scrim.classList.remove("on");
+    clearTimeout(dd.hideTimer);
+    dd.hideTimer = setTimeout(function () { if (!dd.open) { box.hidden = true; scrim.hidden = true; $("dd-count").style.transform = "scaleX(0)"; } }, 200);
+    ddSyncBand();
+    if (typeof motionSync === "function") motionSync();   /* hand the rain back to the motion budget */
+    if (hadFocus) {
+      var back = document.querySelector('.od[data-date="' + dd.date + '"]');
+      if (back) { try { back.focus({ preventScroll: true }); } catch (e) { back.focus(); } }
+      else box.blur();
+    }
+  }
+  /* every render: keep the open plate true to the data, or close it */
+  function ddOnData(data) {
+    if (!dd.open) return;
+    if (!ddAvailable(data) || !ddRow(data, dd.date)) { ddClose(); return; }
+    /* a NEW alert takes the screen back, by either list: an event the strip
+       had not shown (by name, as before), or a timed alert sharing no message
+       with any seen while open (an Update references every message it
+       supersedes, so a second Wind Advisory on another day is new, while an
+       update, a revised time or crossing the onset is not). Neither changes
+       on an update or at onset, so those only redraw */
+    var keys = ddAlertKeys(data);
+    if (keys.some(function (k) { return dd.alertKeys.indexOf(k) < 0; })) { ddClose(); return; }
+    dd.alertKeys = keys;
+    if (Array.isArray(data.alertSpans)) {
+      if (data.alertSpans.some(function (a) { return !ddAlertRefs(a).some(function (r) { return dd.seen[r]; }); })) { ddClose(); return; }
+      data.alertSpans.forEach(function (a) { ddAlertRefs(a).forEach(function (r) { dd.seen[r] = 1; }); });
+    }
+    ddFetch();
+    if (ddKey(data) !== dd.drawKey) ddDraw();
+  }
+  function ddBandTap(od) {
+    var date = od && od.getAttribute("data-date");
+    if (!date) return;
+    if (!dd.open) ddOpen(date, od);
+    else if (date === dd.date) ddClose();
+    else ddSwitch(date);
+  }
+  $("ol-row").addEventListener("click", function (e) {
+    ddBandTap(e.target.closest ? e.target.closest(".od[data-date]") : null);
+  });
+  $("ol-row").addEventListener("keydown", function (e) {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    var od = e.target.closest ? e.target.closest(".od[data-date]") : null;
+    if (od) { e.preventDefault(); ddBandTap(od); }
+  });
+  $("dd").addEventListener("pointerdown", function () { if (dd.open) ddRestart(); });
+  $("dd").addEventListener("keydown", function () { if (dd.open) ddRestart(); });
+  $("dd-dismiss").addEventListener("click", function () { ddClose(); });
+  $("dd-scrim").addEventListener("click", function () {
+    if (dd.open && performance.now() - dd.openedAt >= DD_GUARD_MS) ddClose();
+  });
+  document.addEventListener("keydown", function (e) {
+    if (!dd.open) return;
+    if (e.key === "Escape") { e.preventDefault(); ddClose(); }
+    else if (e.key === "Tab") { e.preventDefault(); $("dd-dismiss").focus(); }   /* the plate holds focus */
+  }, true);
 
   /* ———— Sun arc: dot position from sunFrac (0..1 of daylight) ———— */
   var SUN = { cx: 150, cy: 205.9, r: 181 };
@@ -4560,6 +5248,7 @@
     renderSky(data);
     renderRadar(data);
     Light.fromData(data);
+    ddOnData(data);
   }
 
   /* A human touched the screen, on any tab: the next poll tells the engine

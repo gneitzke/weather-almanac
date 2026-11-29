@@ -1,0 +1,366 @@
+""" The day-detail plate's data and words (lib/almanac_day_detail.py).
+
+Pins the two clocks that would each move things by an hour: Open-Meteo's
+precipitation, probability and gusts describe the hour BEFORE their stamp
+(so a calendar day owns the intervals ending 01:00..24:00), and timezone=auto
+stamps sit at one fixed offset (so a daylight-saving day is turned into true
+epochs, 23 or 25 hours long). Then the rules that write the sentence: every
+claim comes from the numbers the plate draws, and each kind of day (dry,
+calm, all day, brief, on and off, snow, storm, flat, today) reads right.
+"""
+import json
+from datetime import date, datetime, timedelta
+
+import pytest
+import pytz
+
+from lib import almanac_day_detail as dd
+from tests.fixtures import day_detail_week as wk
+
+TZ = pytz.timezone('America/Los_Angeles')
+START = date(2026, 11, 28)
+UNITS = {'temp': 'F', 'precip': 'in', 'wind': 'mph'}
+
+
+def _at(y, m, d, h=0, mi=0):
+    return int(TZ.localize(datetime(y, m, d, h, mi)).timestamp())
+
+
+def _doc(days=None, start=START, now=None, style='12 hr', units=UNITS, hi_lo_today=None, rain_unit='in'):
+    if days is not None:
+        days = list(days) + [_plain(len(days))]     # the next day's 00:00 slot closes the last one
+    om = wk.response(start, TZ, days=days, rain_unit=rain_unit)
+    parsed = dd.parse(om, TZ)
+    rows = wk.band_rows(om, start.isoformat(), hi_lo_today)
+    now = now if now is not None else _at(start.year, start.month, start.day) - 3600   # the evening before
+    return dd.build(rows, parsed, TZ, style, units, now, now - 600), rows
+
+
+def _day(doc, iso):
+    return next(d for d in doc['days'] if d['date'] == iso)
+
+
+def _plain(day, **kw):
+    """ A quiet day to vary one thing at a time. """
+    base = dict(code=3, T=[45.0] * 24, P=[0] * 24, POP=[5] * 24, W=[8] * 24, G=[24] * 24, D=[180] * 24, C=[3] * 24)
+    base.update(kw)
+    return base
+
+
+# ---------------------------------------------------------------- the clocks
+def test_preceding_hour_values_belong_to_the_hour_before_their_stamp():
+    """ Rain stamped 00:00 fell between 11 PM and midnight: it is the previous
+    day's last hour, not the next day's first. """
+    late = _plain(0, P=[0] * 23 + [0.05], POP=[5] * 23 + [80], C=[3] * 23 + [61])
+    doc, _ = _doc(days=[late, _plain(1), _plain(2)])
+    d0, d1 = _day(doc, '2026-11-28'), _day(doc, '2026-11-29')
+    assert d0['intv'][-1][0] == _at(2026, 11, 29) and d0['intv'][-1][1] == 0.05
+    assert all(p[1] == 0 for p in d1['intv'])
+    assert d0['lede'].startswith('A brief shower between 11') and 'midnight' in d0['lede']
+
+
+def test_the_peak_gust_is_timed_as_the_hour_it_blew_in():
+    doc, _ = _doc()
+    mon = _day(doc, '2026-11-30')
+    g = mon['marks']['gust']
+    assert (g['t0'], g['t1']) == (_at(2026, 11, 30, 16), _at(2026, 11, 30, 17))
+    assert g['value'] == 38 and g['label'] == '38 mph, 4 to 5 PM'
+    assert mon['facts']['wind']['note'] == 'from the SW, strongest 4 to 5 PM'
+
+
+def test_instants_run_midnight_to_midnight_and_intervals_end_one_to_twenty_four():
+    doc, _ = _doc()
+    mon = _day(doc, '2026-11-30')
+    assert [p[0] for p in mon['inst']] == [_at(2026, 11, 30) + 3600 * i for i in range(25)]
+    assert [p[0] for p in mon['intv']] == [_at(2026, 11, 30) + 3600 * i for i in range(1, 25)]
+
+
+def test_fixed_offset_stamps_become_true_epochs_across_the_fall_back():
+    """ Open-Meteo sends every stamp at the offset in force when asked (PDT);
+    after 2 AM on 1 Nov 2026 those wall times are an hour off. The day still
+    comes out as the station's real 25 hours, ticks on its real wall clock. """
+    doc, _ = _doc(days=[_plain(i) for i in range(4)], start=date(2026, 10, 30))
+    sun = _day(doc, '2026-11-01')
+    assert sun['hourly'] is True
+    assert sun['end'] - sun['start'] == 25 * 3600
+    assert len(sun['intv']) == 25
+    assert [datetime.fromtimestamp(t, TZ).hour for t, _ in sun['ticks'][:-1]] == [0, 3, 6, 9, 12, 15, 18, 21]
+    assert [label for _, label in sun['ticks']][:3] == ['midnight', '3 AM', '6 AM']
+
+
+def test_the_spring_forward_day_is_23_hours_and_skips_no_tick_it_has():
+    doc, _ = _doc(days=[_plain(i) for i in range(4)], start=date(2027, 3, 13))
+    sun = _day(doc, '2027-03-14')
+    assert sun['end'] - sun['start'] == 23 * 3600 and len(sun['intv']) == 23
+    assert all(datetime.fromtimestamp(t, TZ).minute == 0 for t, _ in sun['ticks'])
+
+
+def test_epoch_stamps_and_a_missing_offset_are_both_understood():
+    om = wk.response(START, TZ, days=[_plain(0), _plain(1)])
+    as_epochs = dict(om, hourly=dict(om['hourly'], time=[
+        dd._epoch(t, om['utc_offset_seconds'], TZ) for t in om['hourly']['time']]))
+    no_offset = {k: v for k, v in om.items() if k != 'utc_offset_seconds'}
+    a, b, c = dd.parse(om, TZ), dd.parse(as_epochs, TZ), dd.parse(no_offset, TZ)
+    assert a[0] == b[0] == c[0]          # outside DST changes the station clock agrees
+
+
+def test_junk_is_skipped_and_an_empty_block_is_none():
+    assert dd.parse({}, TZ) is None
+    assert dd.parse({'hourly': {'time': ['nonsense', None]}}, TZ) is None
+    om = wk.response(START, TZ, days=[_plain(0), _plain(1)])
+    om['hourly']['temperature_2m'][5] = 'warm'
+    om['hourly']['wind_gusts_10m'][6] = float('nan')
+    hours, _ = dd.parse(om, TZ)
+    assert hours[5][1] is None and hours[6][5] is None
+
+
+def test_a_day_the_hourly_forecast_does_not_cover_is_daily_only():
+    """ The last listed day needs the NEXT day's 00:00 slot; without it the
+    plate shows the band's figures alone rather than a short day. """
+    om = wk.response(START, TZ, days=[_plain(0), _plain(1), _plain(2)])
+    rows = wk.band_rows(om, START.isoformat())
+    for key in om['hourly']:
+        om['hourly'][key] = om['hourly'][key][:60]       # ends at 11 AM on the third day
+    doc = dd.build(rows, dd.parse(om, TZ), TZ, '12 hr', UNITS, _at(2026, 11, 28), 0)
+    assert [d['hourly'] for d in doc['days']] == [True, True, False]
+    assert set(doc['days'][2]) == {'date', 'hourly'}
+
+
+def test_a_hole_in_the_hourly_data_makes_that_day_daily_only():
+    om = wk.response(START, TZ, days=[_plain(0), _plain(1), _plain(2)])
+    om['hourly']['precipitation'][30] = None
+    rows = wk.band_rows(om, START.isoformat())
+    doc = dd.build(rows, dd.parse(om, TZ), TZ, '12 hr', UNITS, _at(2026, 11, 27, 23), 0)
+    assert [d['hourly'] for d in doc['days']] == [True, False, False]
+
+
+# ---------------------------------------------------------------- the band and the plate agree
+def test_drawn_temperatures_stay_inside_the_bands_high_and_low():
+    """ Today's band row carries WeatherFlow's figures (_unify_today); an
+    Open-Meteo hour above them would contradict the band on the same screen. """
+    doc, rows = _doc(hi_lo_today=(38, 46))
+    today = _day(doc, '2026-11-28')
+    temps = [p[1] for p in today['inst'] if p[1] is not None]
+    assert min(temps) >= 38 and max(temps) <= 46
+
+
+def test_the_rows_listed_are_the_bands_rows():
+    doc, rows = _doc()
+    assert [d['date'] for d in doc['days']] == [r['date'] for r in rows]
+
+
+# ---------------------------------------------------------------- the words
+@pytest.mark.parametrize('kw, lede', [
+    (dict(), 'Dry.'),
+    (dict(G=[10] * 24), 'Dry and calm.'),
+    (dict(POP=[40] * 24), 'Mostly dry.'),
+    (dict(G=[38] * 24), 'Dry. Breezy, gusts to 24 mph.'),
+    (dict(G=[70] * 24), 'Dry. Windy, gusts to 43 mph overnight.'),
+])
+def test_dry_days(kw, lede):
+    doc, _ = _doc(days=[_plain(0), _plain(1, **kw), _plain(2)])
+    assert _day(doc, '2026-11-29')['lede'] == lede
+
+
+def test_all_day_rain_with_a_real_peak():
+    doc, _ = _doc()
+    mon = _day(doc, '2026-11-30')
+    assert mon['lede'] == 'Rain all day, heaviest from noon to 4 PM. Windy, gusts to 38 mph in the afternoon.'
+    assert mon['marks']['rain']['label'] == '0.24 in, noon to 4 PM'
+    assert mon['facts']['rain']['note'] == '94% chance · 0.24 in between noon and 4 PM'
+
+
+def test_steady_drizzle_has_no_heaviest():
+    doc, _ = _doc(days=[_plain(0), _plain(1, P=[0.01] * 24, C=[51] * 24), _plain(2)])
+    d = _day(doc, '2026-11-29')
+    assert d['lede'] == 'Rain all day.' and d['marks']['rain'] is None
+
+
+def test_a_brief_shower_says_exactly_the_hour_it_falls():
+    P = [0] * 24
+    P[14] = 0.03                     # the hour ending 3 PM
+    doc, _ = _doc(days=[_plain(0), _plain(1, P=P), _plain(2)])
+    d = _day(doc, '2026-11-29')
+    assert d['lede'] == 'A brief shower between 2 and 3 PM.'
+    wet = [p for p in d['intv'] if p[1] > 0]
+    assert [p[0] for p in wet] == [_at(2026, 11, 29, 15)]        # the bar the chart draws
+
+
+@pytest.mark.parametrize('P, lede', [
+    ([0] * 9 + [0.02] * 8 + [0] * 7, 'Rain from 9 AM to 5 PM.'),
+    ([0.02] * 6 + [0] * 18, 'Rain until 6 AM.'),
+    ([0] * 18 + [0.02] * 6, 'Rain from 6 PM on.'),
+    ([0.02, 0.02, 0, 0, 0, 0.02, 0.02, 0.02] + [0] * 8 + [0.02] * 3 + [0] * 5, 'Rain on and off.'),
+])
+def test_spells(P, lede):
+    doc, _ = _doc(days=[_plain(0), _plain(1, P=P), _plain(2)])
+    assert _day(doc, '2026-11-29')['lede'] == lede
+
+
+def test_snow_is_called_snow():
+    doc, _ = _doc(days=[_plain(0), _plain(1, code=73, T=[30.0] * 24, P=[0.03] * 24, C=[73] * 24), _plain(2)])
+    assert _day(doc, '2026-11-29')['lede'] == 'Snow all day.'
+    P = [0] * 24
+    P[8] = 0.02
+    doc, _ = _doc(days=[_plain(0), _plain(1, code=71, P=P, C=[71] * 24), _plain(2)])
+    assert _day(doc, '2026-11-29')['lede'] == 'A brief snow shower between 8 and 9 AM.'
+
+
+def test_freezing_rain_is_named():
+    doc, _ = _doc(days=[_plain(0), _plain(1, P=[0.02] * 24, C=[66] * 24), _plain(2)])
+    assert _day(doc, '2026-11-29')['lede'] == 'Freezing rain all day.'
+
+
+def test_a_storm_leads_with_thunder_and_when():
+    C = [3] * 24
+    C[15:18] = [95, 95, 95]
+    P = [0] * 24
+    P[15:18] = [0.10, 0.20, 0.05]
+    doc, _ = _doc(days=[_plain(0), _plain(1, code=95, P=P, C=C, G=[50] * 24), _plain(2)])
+    d = _day(doc, '2026-11-29')
+    assert d['lede'].startswith('Thunderstorms possible in the afternoon. Rain from 3 to 6 PM.')
+    assert 'Windy, gusts to 31 mph' in d['lede']
+
+
+def test_a_flat_day_says_so_and_a_swinging_day_does_not():
+    doc, _ = _doc(days=[_plain(0), _plain(1, T=[45, 45, 46, 46] * 6), _plain(2, T=wk._diurnal(34, 52))])
+    assert _day(doc, '2026-11-29')['facts']['temp']['note'].endswith('little change all day')
+    assert 'little change' not in _day(doc, '2026-11-30')['facts']['temp']['note']
+    assert _day(doc, '2026-11-30')['facts']['temp']['note'] == 'high around 3 PM'
+
+
+def test_today_speaks_only_for_the_rest_of_the_day():
+    """ At 2:30 PM, rain that fell this morning is history (the station's own
+    "so far" figure covers it); the words and figures are about what is left. """
+    P = [0.04] * 10 + [0] * 14
+    G = [60] * 10 + [12] * 14
+    now = _at(2026, 11, 28, 14, 30)
+    doc, _ = _doc(days=[_plain(0, P=P, G=G, POP=[90] * 10 + [5] * 14), _plain(1), _plain(2)], now=now)
+    t = _day(doc, '2026-11-28')
+    assert t['today'] is True and t['nowTs'] == now
+    assert t['lede'] == 'Dry and calm for the rest of today.'
+    assert t['facts']['rain']['note'] == '5% chance for the rest of today'
+    assert t['facts']['wind']['value'] == 7 and t['facts']['wind']['note'].startswith('rest of today: light')
+    assert t['facts']['temp']['note'].endswith('for the rest of today')
+    assert t['marks']['gust'] is None
+
+
+def test_today_rain_still_to_come():
+    P = [0] * 18 + [0.03] * 6
+    doc, _ = _doc(days=[_plain(0, P=P), _plain(1), _plain(2)], now=_at(2026, 11, 28, 10))
+    assert _day(doc, '2026-11-28')['lede'] == 'Rain from 6 PM on.'
+
+
+def test_24_hour_clock():
+    doc, _ = _doc(style='24 hr')
+    mon = _day(doc, '2026-11-30')
+    assert mon['lede'] == 'Rain all day, heaviest from 12:00 to 16:00. Windy, gusts to 38 mph in the afternoon.'
+    assert mon['marks']['gust']['label'] == '38 mph, 16:00 to 17:00'
+    assert [label for _, label in mon['ticks']][:2] == ['00:00', '03:00']
+    assert mon['sun']['riseLabel'] == '07:39'
+
+
+@pytest.mark.parametrize('cfg, value, label', [
+    ('mph', 38, 'mph'), ('lfm', 38, 'mph'), ('kph', 61, 'km/h'), ('kts', 33, 'kts'), ('mps', 17, 'm/s'), ('bft', 7, 'bft'),
+])
+def test_every_wind_unit_the_console_offers(cfg, value, label):
+    """ lib/settings.py Units/Wind: mph, kph, kts, bft, mps, lfm. """
+    doc, _ = _doc(units=dict(UNITS, wind=cfg))
+    mon = _day(doc, '2026-11-30')
+    assert (mon['facts']['wind']['value'], mon['facts']['wind']['unit']) == (value, label)
+    assert doc['units']['wind'] == label
+    word = f'force {value}' if cfg == 'bft' else f'{value} {label}'
+    assert f'gusts to {word}' in mon['lede']
+
+
+def test_metric_rain_prints_like_the_band():
+    doc, _ = _doc(units=dict(UNITS, precip='mm'), rain_unit='mm')
+    mon = _day(doc, '2026-11-30')
+    assert mon['marks']['rain']['label'] == '6.1 mm, noon to 4 PM'
+    assert mon['scale']['rain'] == dd.RAIN_FULL['mm']
+    assert dd.precip_unit('cm') == 'mm' and dd.precip_unit('in') == 'in'
+
+
+def test_beaufort_bounds():
+    # m/s: 20 km/h = 5.6 (force 4 starts at 5.5), 61 km/h = 16.9 (7 runs to 17.1), 75 km/h = 20.8 (9)
+    assert [dd.wind_from_kmh(k, 'bft') for k in (0, 5, 20, 40, 61, 75, 120, 130)] == [0, 1, 4, 6, 7, 9, 12, 12]
+
+
+# ---------------------------------------------------------------- the file
+def test_revision_follows_what_the_file_depends_on():
+    rows = [{'date': '2026-11-28', 'hi': 48, 'lo': 36, 'today': True}]
+    now = _at(2026, 11, 28, 10, 5)
+    a = dd.revision(1000, now, TZ, '12 hr', UNITS, rows)
+    assert a == dd.revision(1000, now + 600, TZ, '12 hr', UNITS, rows)               # same hour
+    assert a != dd.revision(1000, now + 3600, TZ, '12 hr', UNITS, rows)              # "rest of today" moved on
+    assert a != dd.revision(1001, now, TZ, '12 hr', UNITS, rows)                     # a new fetch
+    assert a != dd.revision(1000, now, TZ, '24 hr', UNITS, rows)
+    assert a != dd.revision(1000, now, TZ, '12 hr', dict(UNITS, wind='kph'), rows)
+    assert a != dd.revision(1000, now, TZ, '12 hr', UNITS, [dict(rows[0], hi=49)])  # WeatherFlow moved today's high
+
+
+def test_the_document_is_json_and_written_whole(tmp_path):
+    doc, _ = _doc()
+    path = tmp_path / 'forecast.json'
+    dd.write_atomic(str(path), doc)
+    assert json.loads(path.read_text()) == json.loads(json.dumps(doc))
+    assert [p.name for p in tmp_path.iterdir()] == ['forecast.json']
+    assert len(path.read_bytes()) < 40000           # a week, fetched once per open at most
+
+
+# ---------------------------------------------------------------- the band's own day
+def _rows_for(days):
+    days = list(days) + [_plain(len(days))]          # the last listed day needs the next 00:00 slot
+    om = wk.response(START, TZ, days=days)
+    return om, wk.band_rows(om, START.isoformat())
+
+
+def test_rain_only_in_the_days_last_hour_belongs_to_that_day():
+    """ Open-Meteo's daily sum (stamps 00:00..23:00) would put this shower on
+    the NEXT date; the band, like the plate's bar, keeps it on its own day. """
+    P = [0] * 24
+    P[23] = 0.05                                     # 11 PM to midnight on the 28th
+    om, rows = _rows_for([_plain(0, P=P, POP=[5] * 23 + [70]), _plain(1), _plain(2)])
+    assert om['daily']['precipitation_sum'][:2] == [0.0, 0.05]      # the API's own reading, an hour off
+    assert (rows[0]['qpf'], rows[0]['pp']) == (0.05, 70)
+    assert (rows[1]['qpf'], rows[1]['pp']) == (0.0, 5)
+    doc = dd.build(rows, dd.parse(om, TZ), TZ, '12 hr', UNITS, _at(2026, 11, 27, 22), 0)
+    sat = _day(doc, '2026-11-28')
+    assert sat['lede'].startswith('A brief shower between 11') and sat['facts']['rain']['hourlyTotal'] == '0.05'
+
+
+def test_rain_only_in_the_previous_days_last_hour_is_not_this_days():
+    P = [0] * 24
+    P[23] = 0.05
+    om, rows = _rows_for([_plain(0), _plain(1, P=P), _plain(2)])    # 11 PM to midnight on the 29th
+    assert rows[2]['qpf'] == 0.0 and rows[1]['qpf'] == 0.05
+    assert om['daily']['precipitation_sum'][2] == 0.05              # the API would give it to the 30th
+
+
+def test_the_days_gust_and_windy_glyph_follow_the_same_hours():
+    G = [24] * 24
+    G[23] = 50                                       # the only windy hour ends at midnight
+    om, rows = _rows_for([_plain(0, G=G), _plain(1), _plain(2)])
+    assert om['daily']['wind_gusts_10m_max'][:2] == [24, 50]
+    assert (rows[0]['gust'], rows[1]['gust']) == (50, 24)
+
+
+def test_incomplete_hours_keep_open_meteos_daily_value():
+    om = wk.response(START, TZ, days=[_plain(0, P=[0.01] * 24), _plain(1), _plain(2)])
+    om['hourly']['precipitation'][7] = None          # one missing hour on the 28th
+    om['hourly']['wind_gusts_10m'] = om['hourly']['wind_gusts_10m'][:40]   # gusts stop on the 29th
+    rows = wk.band_rows(om, START.isoformat())
+    assert rows[0]['qpf'] == om['daily']['precipitation_sum'][0]     # fallback, not a short sum
+    assert rows[0]['gust'] == 24 and rows[1]['gust'] == om['daily']['wind_gusts_10m_max'][1]
+    assert rows[0]['pp'] == 5                                         # a complete field is still reconciled
+
+
+def test_a_25_hour_day_sums_25_hours():
+    P = [0.01] * 24
+    om = wk.response(date(2026, 10, 31), TZ, days=[_plain(0), _plain(1, P=P), _plain(2), _plain(3)])
+    rows = wk.band_rows(om, '2026-10-31')
+    nov1 = next(r for r in rows if r['date'] == '2026-11-01')
+    s, e = dd.day_bounds('2026-11-01', TZ)
+    hours = [h for h in dd.parse(om, TZ)[0] if s < h[0] <= e]
+    assert len(hours) == 25                          # the real local day, not 24 fixed-offset stamps
+    assert nov1['qpf'] == round(sum(h[2] for h in hours), 2) == 0.24

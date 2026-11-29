@@ -182,8 +182,9 @@ def test_the_request_asks_for_hourly_temperature_in_the_same_call(make_emitter, 
     make_emitter(scn.all_none())._do_forecast()
 
     assert len(seen) == 1
-    assert 'hourly=temperature_2m' in seen[0]
-    assert 'forecast_hours=48' in seen[0]
+    assert 'hourly=temperature_2m,' in seen[0]       # first of the hourly fields (the plate takes the rest)
+    # no forecast_hours: the hourly block now spans forecast_days for the
+    # day-detail plate; _fc_hourly_from still trims the curve to 48 points
     assert 'temperature_unit=fahrenheit' in seen[0]      # the console's own unit
 
 

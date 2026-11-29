@@ -44,6 +44,12 @@ the HTML shows an em-dash for null. Emitter converts from the app's
   // weather code; pp is max precipitation probability for the day.
   // The TODAY row's hi/lo are overridden with fcLow/fcHigh (WeatherFlow) when
   // known, so the hero and the band never disagree about today.
+  // qpf, pp and gust cover the station's true calendar day: the hours ENDING
+  // 01:00..24:00, summed (qpf) or maxed (pp, gust) from the same hourly
+  // forecast the day-detail plate draws (almanac_day_detail.daily_from_hourly).
+  // Open-Meteo's own daily figures aggregate the stamps 00:00..23:00, an hour
+  // early (verified against the live API 2026-11-28); they remain the fallback
+  // for a field whose hours are incomplete.
   // qpf is the day's expected precipitation in rainUnit (Open-Meteo is asked
   // for inch when the station is configured in inches, mm otherwise); null
   // when unknown. The band prints it after the chance and hides it below
@@ -61,6 +67,8 @@ the HTML shows an em-dash for null. Emitter converts from the app's
   "fcHourly": [[1756400000, 71.2], [1756403600, 73.4]],
   "fcStale": false,   // true when no successful forecast fetch in 24 h; the console hides the band
   "fcAgeSec": 1800,   // seconds since the last SUCCESSFUL forecast fetch (null = never)
+  "fcDetailRev": "1764530000-2026113010-3fa2b9c1",  // names the forecast.json written from THIS
+                      // forecast (see "forecast.json" below); null when this run has none
 
   // Wind  (dir in degrees; cardinal string; needle rotates to dir)
   "windSpd": 0.9, "windUnit": "mph", "windAvg": 0.1, "windGust": 2.9, "windMax": 4.3,
@@ -111,6 +119,16 @@ the HTML shows an em-dash for null. Emitter converts from the app's
   "alertCount": 1,            // distinct types; the HTML shows "+N more" = count-1
   "alertsStale": false, "alertsAsOf": "13:52",   // last successful fetch; stale after 1 h
   "alertsAgeSec": 300,
+  // The same alerts for the day-detail plate, each with the window it covers
+  // (see "Alerts on the day plate" below). Not collapsed by name, not capped at 3.
+  "alertSpans": [
+    { "event": "Wind Advisory", "level": "advisory", "priority": 2, "tone": "water",
+      "start": 1764525600, "startKnown": true,   // onset; false: no onset, placed at the message time
+      "end": 1764554400,                         // ends; null = until further notice
+      "days": ["2026-11-30"],                    // station-local dates it touches (band days only)
+      "refs": ["urn:oid:…", "urn:oid:…"],        // its own id and every message it supersedes
+      "whenText": "Mon 10 AM to 6 PM" }          // station time, the console's clock
+  ],
 
   // Moon
   "moonPhase": "Waning Gibbous", "moonIllum": 78,
@@ -152,6 +170,151 @@ partial/invalid file (write to a temp path + atomic rename).
 `aqiPm25` is PM2.5 concentration in µg/m³ and is populated only by providers that supply a
 concentration. It is `null` for WAQI, whose `iaqi.pm25` value is a pollutant AQI rather than
 a concentration.
+
+## forecast.json: the day detail (2026-11-28)
+
+Tapping a day in the outlook band opens a plate with that day's hourly wind,
+rain and temperature and a sentence about it. Its data does not ride in
+`wx.json` (polled every 2 s); the emitter writes it to `forecast.json` beside
+`wx.json` (atomically, like `wx.json`) and `serve.py` serves it at
+`/forecast.json` from the data directory, `Cache-Control: no-store`, a JSON 404
+while there is none. It comes from the same Open-Meteo request as `fcDaily` and
+`fcHourly`: that request now asks for hourly `temperature_2m, precipitation,
+precipitation_probability, wind_speed_10m, wind_gusts_10m, wind_direction_10m,
+weather_code` and daily `sunrise, sunset`, for 8 days (`forecast_days=8`, no
+`forecast_hours`), so the seventh day has its 24:00 slot. `fcHourly` is
+unchanged: the current hour through the end of tomorrow, 48 points at most.
+
+**When it is written.** Only when what it depends on changes: a new successful
+fetch, the station-local hour (today's "rest of today"), the units or clock
+style, or the band's rows (today's row follows WeatherFlow, `_unify_today`).
+`fcDetailRev` in `wx.json` names the file written from the current forecast.
+The page fetches `forecast.json?rev=<fcDetailRev>` only when the plate opens
+or that revision changes, and draws it only if the file's `rev` matches. A
+restarted engine has fetched nothing yet, so `fcDetailRev` is null and an old
+file left in `/tmp` is never drawn; `fcDetailRev` is never carried forward.
+
+**Two clocks, both handled in the emitter (lib/almanac_day_detail.py).**
+Open-Meteo's `precipitation`, `precipitation_probability` and `wind_gusts_10m`
+describe the hour BEFORE their stamp; temperature, wind speed, direction and
+weather code are instants. A calendar day therefore owns the instants
+00:00..24:00 and the intervals ending 01:00..24:00. Under `timezone=auto` the
+stamps are local wall times at one fixed offset (`utc_offset_seconds`), which
+is an hour off across a daylight-saving change, so they are converted to true
+epochs with that offset and mapped back onto the station's calendar: DST days
+are 23 or 25 hours.
+
+```jsonc
+{
+  "version": 1, "rev": "1764530000-2026113010-3fa2b9c1",
+  "fetchedTs": 1764530000,        // the successful fetch this came from
+  "builtTs": 1764532800,
+  "units": { "temp": "F", "precip": "in", "wind": "mph" },   // precip: "in" or "mm" (a cm console gets mm, as the band does)
+  "clock": "12 hr",               // Display/TimeFormat; every label below follows it
+  "days": [                       // one per band row, same dates, same order
+    { "date": "2026-12-01", "hourly": false },   // the hourly forecast does not cover this whole day
+    {
+      "date": "2026-11-30", "hourly": true, "today": false, "nowTs": null,  // nowTs: build time, today only
+      "start": 1764489600, "end": 1764576000,    // station-local midnight to midnight (23/24/25 h)
+      "inst": [[1764489600, 46.0, 9, 160], ...], // [epoch, temp, sustained wind, dir deg] AT the stamp
+      "intv": [[1764493200, 0.01, 55, 15], ...], // [end epoch, precip, chance %, gust] for the hour ENDING at it
+      "ticks": [[1764489600, "midnight"], [1764500400, "3 AM"], ...],   // wall-clock 0,3,..,21 and the end
+      "sun": { "rise": 1764517140, "set": 1764548340, "riseLabel": "7:39 AM", "setLabel": "4:19 PM" },
+      "scale": { "rain": 0.10, "wind": 40 },     // lane full scale per hour (fixed per unit; wind grows on a stormier day)
+      "lede": "Rain all day, heaviest from noon to 4 PM. Windy, gusts to 38 mph in the afternoon.",
+      "facts": { "rain": { "note": "94% chance · 0.24 in between noon and 4 PM", "hourlyTotal": "0.60" },
+                 "wind": { "value": 38, "unit": "mph", "note": "from the SW, strongest 4 to 5 PM" },
+                 "temp": { "note": "high around 1 PM, little change all day" } },
+      "marks": { "rain": { "t0": ..., "t1": ..., "amount": "0.24", "when": "noon to 4 PM", "label": "0.24 in, noon to 4 PM" },
+                 "gust": { "t0": ..., "t1": ..., "value": 38, "label": "38 mph, 4 to 5 PM" } }
+    }
+  ]
+}
+```
+
+**Today's record.** On today's entry, `obs` is what the station recorded from
+midnight to now (null when there is none), read from the core's cached REST
+history `app.obsParser.api_data[<Tempest>]['24Hrs']` (`weatherflow_api.last_24h`:
+the 24 h ending at the latest `obs_st`, re-fetched by the parser with every
+`obs_st`; no request of its own). The emitter re-reads it at most every 120 s
+(`HISTORY_REFRESH_SEC`) and only when the parser holds a newer payload, never on
+the 2 s tick; each refresh changes `fcDetailRev`, so an open plate redraws in
+place. Columns as the core reads them (Tempest `obs_st`, SI): time [0], wind
+average [2] and gust [3] m/s, direction [4], temperature [7] °C, rain [12] mm, or
+[19] (Rain Check) when `[System] nc_rain` is set; the bucket size comes from the
+rows' report interval [17] (one minute for `bucket=a`), not an assumption.
+
+```jsonc
+"obs": {
+  "intv": [[1764493200, 0.02, 14, 25, 200], ...], // [hour end, rain, mean wind, max gust, dir]; nulls = no record
+  "temps": [[1764489600, 41.5], ...],          // at each 3-hour tick up to now (nearest row within 10 min)
+  "gaps": [[1764496800, 1764504000]],          // hours on record for under half their length
+  "last": 1764541800,                          // newest row
+  "peak": { "t": 1764515460, "value": 36, "kmh": 58.0, "label": "7:31 AM" }
+}
+```
+
+An hour is drawn only when its rows cover at least half of it (half of the
+elapsed part for the current hour); otherwise it is a gap: hatched, the lines
+break, nothing is interpolated and no forecast stands in for it. A 24 h window
+cannot reach midnight on a 25-hour day, so those minutes are a gap too. No
+record (REST services off, no Tempest: an AIR + SKY station's 24 h history is
+temperature-only and SKY's is never fetched, or a failed or malformed fetch)
+leaves today's plate forecast-only, its past hatched. The plate draws the
+record solid and the forecast after now dotted or lighter, the hero curve's
+own convention. Its figures are the main screen's own, live from `wx.json`:
+`rainToday` ("so far"), `windMax` (the peak gust; the record's time is shown
+only while `obs.peak.value` equals it), and `obsHigh`/`obsLow` with their times.
+The sentence leads with what the record shows ("Rain from 5 to 11 AM, windy in
+the morning", "Dry so far", "No rain recorded so far" when a gap of an hour or
+more could hide some, "No station record 2 to 4 AM") and follows with the
+forecast for the rest of today.
+
+Wind is in the console's `Units/Wind` (mph and lfm as mph, kph as km/h, kts, mps
+as m/s, bft as a Beaufort force), converted from the km/h the request asks
+for; `fcDaily[].gust` stays km/h. Temperatures are held inside the band row's
+low and high, so the plate never contradicts the band. The plate prints the
+band's own `hi`, `lo`, `pp` and `qpf`; the file supplies the series, the notes
+and the sentence. The sentence rules: dry, mostly dry (chance 30 % or more),
+all day (wet in three quarters of the hours), a brief shower (one spell of two
+hours or less), a single spell ("until", "from ... on", "from ... to"), on and
+off; "heaviest" only for a four-hour window holding 35 % of the day and falling
+at 1.5x the wet-hour average; thunderstorms lead when a 95+ code appears; windy
+from 45 km/h gusts (the band's threshold), breezy from 30 on a dry day, calm
+under 20. Today speaks only for the hours still to come, and the page shows the
+station's own rain so far.
+
+## Alerts on the day plate (2026-11-29)
+
+The plate for a day shows the NWS alerts whose own window touches that
+station-local day: a chip per alert (event in the strip's tone over its tint,
+and `whenText`), a rail across the hours it covers on the chart (dashed when it
+has no end), the most severe one tinting those hours behind the wind and rain.
+Two chips at most, then "+N more"; three rails at most. They show with or
+without the hourly forecast, and dim with "as of …" when `alertsStale`.
+
+`alertSpans` is built beside the strip's `alerts`, which are unchanged: that
+list collapses identical event names to the soonest end and caps at three (two
+Wind Advisories on different days became one) and reads `ends or expires` as
+the end. Here the times mean what the NWS CAP v1.2 guide says they mean:
+`onset` is the hazard's expected start (absent only with urgency Past); `ends`
+is NWS `eventEndingTime`, the expected end, absent for alerts "in effect until
+further notice" (then `end` is null and the text says so); `effective` equals
+`sent`, the message time, used to place an alert only when onset is missing,
+with `startKnown: false` and no start in the text; `expires` is when the
+message goes stale, never the hazard's end. Dropped: messageType Cancel (sent in
+error), urgency Past, status other than Actual, a message past `expires`, an
+alert past `ends`. Messages with identical event and window merge (one alert,
+several zones). `/alerts/active` lists alerts with a future onset; they appear
+on their own days. Sorted by level (the strip's `_alert_level`/`_alert_tone`),
+then start; capped at 12.
+
+A new alert closes an open plate: an event name the strip's `alerts` did not
+list when the plate opened, or an `alertSpans` item sharing no message (`refs`)
+with any seen while it was open. An Update references every active message it
+supersedes, so an update, a revised time, or an alert crossing its onset is not
+new and only redraws the plate, without restarting its 20 s; a second alert of
+the same name for another day is new.
 
 ## Freshness and /health
 

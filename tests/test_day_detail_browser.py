@@ -1,0 +1,385 @@
+""" The day-detail plate in a real Chromium (skipped where Playwright or its
+browser is missing), driven against a scripted engine: wx.json polls and
+forecast.json served from memory through request interception, no server,
+no network. Open, switch, the lit day, Dismiss, the scrim and its 350 ms
+guard, Escape and focus, the 20 s line (stepped from a timer, not animated)
+and its auto-dismiss, a touch restarting it, data refresh NOT restarting it,
+a new alert or another screen closing it, the band rebuilding under it, a day
+vanishing, the rain gauge's motion held and handed back, the plate placed
+above the band with the tab bar on and at 800x480, and failed, malformed or
+mismatched forecast files falling back to the band's own figures.
+"""
+import json
+import time
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+import pytz
+
+from lib import almanac_day_detail as dd
+from tests.fixtures import day_detail_week as wk
+from tests.test_radar_warnings_ux_page import BOOT, PAGE, browser  # noqa: F401
+
+TZ = pytz.timezone('America/Los_Angeles')
+BASE = json.loads(Path('tests/fixtures/radar_engine_contract_payload.json').read_text())['wx.json']
+UNITS = {'temp': 'F', 'precip': 'in', 'wind': 'mph'}
+
+
+class Feed:
+    """ The scripted engine: the band rows, the file, and what goes wrong. """
+
+    def __init__(self):
+        now = time.time()
+        local = datetime.fromtimestamp(now, TZ)
+        self.today = local.date().isoformat()
+        self.om = wk.response(local.date(), TZ)
+        self.rows = wk.band_rows(self.om, self.today, (36, 48))
+        self.fetched = int(now) - 1500
+        self.rev = 'r-' + str(self.fetched)
+        self.doc = dd.build(self.rows, dd.parse(self.om, TZ), TZ, '12 hr', UNITS, now, self.fetched)
+        self.doc['rev'] = self.rev
+        self.alerts, self.forecast_status, self.forecast_body = [], 200, None
+        self.spans = None                                  # wx.json alertSpans, when set
+        self.forecast_hits = 0
+
+    def payload(self):
+        return json.dumps(dict(BASE, ts=int(time.time()), obsTs=int(time.time()) - 30, obsAgeSec=30,
+                               fcDaily=self.rows, fcStale=False, fcAgeSec=int(time.time()) - self.fetched,
+                               fcDetailRev=self.rev, alerts=self.alerts, alertCount=len(self.alerts),
+                               rainRateMm=6.0, rainRateInstMm=6.0, rainRate=0.24, rainUnit='in', rainToday=0.12,
+                               windUnit='mph', temp=43.8, **({} if self.spans is None else {'alertSpans': self.spans})))
+
+    def forecast(self):
+        self.forecast_hits += 1
+        body = self.forecast_body if self.forecast_body is not None else json.dumps(self.doc)
+        return self.forecast_status, body
+
+
+def _open(browser, feed, query='?theme=paper', viewport=(1024, 600)):  # noqa: F811
+    html = PAGE.read_text()
+    ctx = browser.new_context(viewport=dict(width=viewport[0], height=viewport[1]))
+    page = ctx.new_page()
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+
+    def route(r):
+        url = r.request.url
+        if url.split('?')[0] == BOOT:
+            return r.fulfill(status=200, content_type='text/html', body=html)
+        if '/wx.json' in url:
+            return r.fulfill(status=200, content_type='application/json', body=feed.payload(),
+                             headers={'X-Radar-Panel': '1', 'Cache-Control': 'no-store'})
+        if '/forecast.json' in url:
+            status, body = feed.forecast()
+            return r.fulfill(status=status, content_type='application/json', body=body)
+        return r.fulfill(status=503, body='')
+
+    page.route('**/*', route)
+    page.goto(BOOT + query)
+    page.wait_for_function('document.querySelectorAll("#ol-row .od[data-date]").length >= 3', timeout=15000)
+    return ctx, page, errors
+
+
+def _date(feed, i):
+    return feed.rows[i]['date']
+
+
+def _tap_day(page, date):
+    page.click(f'#ol-row .od[data-date="{date}"]')
+
+
+def _state(page):
+    return page.evaluate('''(() => ({
+      open: dd.open, date: dd.date, hidden: document.getElementById("dd").hidden,
+      lit: [...document.querySelectorAll(".od.dd-lit")].map(e => e.dataset.date),
+      title: document.getElementById("dd-day").textContent,
+      lede: (document.querySelector(".dd-lede") || {}).textContent,
+      strip: !!document.querySelector("#dd-strip svg"), gone: (document.querySelector(".dd-gone .big") || {}).textContent || null,
+      focus: document.activeElement && (document.activeElement.id || document.activeElement.dataset.date || document.activeElement.tagName),
+      t0: dd.t0, scale: document.getElementById("dd-count").style.transform
+    }))()''')
+
+
+def _until(page, js, timeout=8):
+    page.wait_for_function(js, timeout=timeout * 1000)
+
+
+def test_open_switch_lit_day_and_dismiss(browser):  # noqa: F811
+    feed = Feed()
+    ctx, page, errors = _open(browser, feed)
+    try:
+        mon, tue = _date(feed, 2), _date(feed, 3)
+        _tap_day(page, mon)
+        _until(page, 'dd.open && !!document.querySelector("#dd-strip svg")')
+        s = _state(page)
+        assert s['lit'] == [mon] and not s['hidden'] and s['focus'] == 'dd-dismiss'
+        assert s['lede'].startswith('Rain all day, heaviest from noon to 4')
+        assert page.get_attribute(f'.od[data-date="{mon}"]', 'aria-expanded') == 'true'
+        assert feed.forecast_hits == 1
+
+        t0 = s['t0']
+        page.wait_for_timeout(300)
+        _tap_day(page, tue)                                  # another day: switch in place, restart
+        s = _state(page)
+        assert s['open'] and s['date'] == tue and s['lit'] == [tue] and s['t0'] > t0
+        assert feed.forecast_hits == 1                       # same revision: no second fetch
+
+        _tap_day(page, tue)                                  # the lit day again: close
+        _until(page, '!dd.open && document.getElementById("dd").hidden')
+        assert _state(page)['lit'] == []
+
+        _tap_day(page, mon)
+        _until(page, 'dd.open')
+        page.click('#dd-dismiss')
+        _until(page, '!dd.open')
+        assert not errors
+    finally:
+        ctx.close()
+
+
+def test_scrim_guard_escape_and_focus(browser):  # noqa: F811
+    feed = Feed()
+    ctx, page, errors = _open(browser, feed)
+    try:
+        mon = _date(feed, 2)
+        _tap_day(page, mon)
+        page.mouse.click(20, 300)                            # within 350 ms: the opening tap's echo
+        assert _state(page)['open']
+        page.wait_for_timeout(400)
+        page.mouse.click(20, 300)
+        _until(page, '!dd.open')
+
+        page.focus(f'.od[data-date="{mon}"]')
+        page.keyboard.press('Enter')
+        _until(page, 'dd.open')
+        page.keyboard.press('Tab')                           # focus stays on the plate
+        assert _state(page)['focus'] == 'dd-dismiss'
+        page.keyboard.press('Escape')
+        _until(page, '!dd.open')
+        assert _state(page)['focus'] == mon                  # back where the keyboard was
+        assert not errors
+    finally:
+        ctx.close()
+
+
+def test_the_line_steps_from_a_timer_and_closes_the_plate(browser):  # noqa: F811
+    feed = Feed()
+    ctx, page, errors = _open(browser, feed)
+    try:
+        _tap_day(page, _date(feed, 2))
+        _until(page, 'dd.open')
+        changes = page.evaluate('''new Promise(res => {
+          var n = 0, el = document.getElementById("dd-count");
+          var mo = new MutationObserver(() => n++); mo.observe(el, { attributes: true, attributeFilter: ["style"] });
+          setTimeout(() => { mo.disconnect(); res(n); }, 2000);
+        })''')
+        assert 8 <= changes <= 12                                    # about 5 Hz, not 60
+        assert page.evaluate('getComputedStyle(document.getElementById("dd-count")).animationName') == 'none'
+        frac = float(_state(page)['scale'][7:-1])
+        assert 0.08 < frac < 0.2
+
+        page.evaluate('dd.t0 -= 15000')                              # 17 s in
+        page.click('#dd-body')                                       # a touch inside restarts
+        assert float(_state(page)['scale'][7:-1]) < 0.05
+
+        page.evaluate('dd.t0 = performance.now() - 19700')
+        _until(page, '!dd.open', timeout=3)                          # 20 s: back to the console
+        assert not errors
+    finally:
+        ctx.close()
+
+
+def test_refresh_redraws_in_place_and_alerts_screens_and_vanishing_days_close(browser):  # noqa: F811
+    feed = Feed()
+    feed.alerts = [{'event': 'Wind Advisory', 'tone': 'brass', 'level': 'advisory', 'priority': 2}]
+    ctx, page, errors = _open(browser, feed)
+    try:
+        mon = _date(feed, 2)
+        _tap_day(page, mon)
+        _until(page, 'dd.open && !!document.querySelector("#dd-strip svg")')
+        t0 = _state(page)['t0']
+        feed.rows = [dict(r, hi=r['hi'] + 1) if r['date'] == mon else r for r in feed.rows]   # the band rebuilds
+        _until(page, f'[...document.querySelectorAll(".dd-fig b")].pop().textContent === "{feed.rows[2]["hi"]}°"')
+        s = _state(page)
+        assert s['open'] and s['t0'] == t0 and s['lit'] == [mon]     # redrawn, not restarted; still lit
+
+        feed.alerts = feed.alerts + [{'event': 'Flood Watch', 'tone': 'water', 'level': 'watch', 'priority': 3}]
+        _until(page, '!dd.open')                                      # a NEW alert takes the screen back
+
+        _tap_day(page, mon)
+        _until(page, 'dd.open')
+        page.evaluate('activate("s-moon")')                           # another screen takes over
+        _until(page, '!dd.open')
+        page.evaluate('activate("s-obs")')
+
+        _tap_day(page, mon)
+        _until(page, 'dd.open')
+        feed.rows = [r for r in feed.rows if r['date'] != mon]        # the day leaves the band
+        _until(page, '!dd.open')
+        assert not errors
+    finally:
+        ctx.close()
+
+
+def test_the_rain_gauge_holds_still_under_the_plate_and_moves_again_after(browser):  # noqa: F811
+    feed = Feed()
+    ctx, page, errors = _open(browser, feed)
+    try:
+        moving = '''(() => { const a = document.getElementById("raingauge").getAnimations({ subtree: true });
+          return { raf: !!motion.raf, n: a.length, running: a.filter(x => x.playState === "running").length,
+                   clocked: a.filter(x => x._motion && x.playState === "paused").length }; })()'''
+        page.wait_for_function('!!motion.raf', timeout=15000)
+        _tap_day(page, _date(feed, 2))
+        _until(page, 'dd.open')
+        held = page.evaluate(moving)
+        assert not held['raf'] and held['running'] == 0              # nothing ticks behind the plate
+        before = page.evaluate('document.getElementById("raingauge").getAnimations({subtree:true})'
+                               '.map(a => a.currentTime)')
+        page.wait_for_timeout(1000)
+        after = page.evaluate('document.getElementById("raingauge").getAnimations({subtree:true})'
+                              '.map(a => a.currentTime)')
+        assert before == after
+        page.click('#dd-dismiss')
+        page.wait_for_function('!!motion.raf', timeout=5000)        # handed back to the motion budget
+        assert not errors
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize('status, body, why', [
+    (404, '{"error":"no forecast yet"}', 'missing'),
+    (200, '{"version":1,"rev":"another","days":[]}', 'another revision'),
+    (200, '{"version":1,"rev":', 'malformed'),
+])
+def test_a_bad_forecast_file_falls_back_to_the_bands_figures(browser, status, body, why):  # noqa: F811
+    feed = Feed()
+    feed.forecast_status, feed.forecast_body = status, body
+    ctx, page, errors = _open(browser, feed)
+    try:
+        _tap_day(page, _date(feed, 2))
+        _until(page, 'dd.open && !!document.querySelector(".dd-gone")')
+        s = _state(page)
+        assert s['gone'] == 'The hour-by-hour forecast isn’t available right now.', why
+        assert s['lede'] == 'Rain, about 0.60 in, with gusts to 38 mph.'
+        assert not s['strip'] and not errors
+    finally:
+        ctx.close()
+
+
+def test_a_day_past_the_hourly_horizon_says_so(browser):  # noqa: F811
+    feed = Feed()
+    feed.doc['days'][-1] = {'date': feed.doc['days'][-1]['date'], 'hourly': False}
+    ctx, page, errors = _open(browser, feed)
+    try:
+        _tap_day(page, _date(feed, len(feed.rows) - 1))
+        _until(page, 'dd.open && !!document.querySelector(".dd-gone")')
+        assert _state(page)['gone'].startswith('No hour-by-hour forecast for ')
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize('query, viewport', [('?theme=night&tabs=1', (1024, 600)), ('?theme=paper', (800, 480)),
+                                             ('?theme=paper&tabs=1', (800, 480))])
+def test_the_plate_sits_above_the_band_wherever_the_band_is(browser, query, viewport):  # noqa: F811
+    feed = Feed()
+    feed.alerts = [{'event': 'Wind Advisory', 'tone': 'brass', 'level': 'advisory', 'priority': 2}]
+    ctx, page, errors = _open(browser, feed, query, viewport)
+    try:
+        _tap_day(page, _date(feed, 2))
+        _until(page, 'dd.open && !!document.querySelector("#dd-strip svg")')
+        box = page.evaluate('''(() => { const d = document.getElementById("dd").getBoundingClientRect(),
+          b = document.getElementById("outlook").getBoundingClientRect(),
+          s = document.querySelector("#dd-strip svg").getBoundingClientRect(),
+          body = document.getElementById("dd-body").getBoundingClientRect();
+          return { dBottom: d.bottom, bTop: b.top, sBottom: s.bottom, bodyBottom: body.bottom, right: d.right, vw: innerWidth }; })()''')
+        assert box['dBottom'] < box['bTop']                          # never over the band
+        assert box['sBottom'] <= box['bodyBottom'] + 0.5             # the strip fits its plate
+        assert box['right'] <= box['vw']
+        assert not errors
+    finally:
+        ctx.close()
+
+
+def test_today_shows_the_record_with_the_main_screens_own_figures(browser):  # noqa: F811
+    """ Rain so far, peak gust and the high and low so far are the main
+    screen's live wx.json values; the record's peak time shows only while it
+    is that same gust; a refreshed record redraws without restarting the 20 s. """
+    feed = Feed()
+    now = time.time()
+    local = datetime.fromtimestamp(now, TZ)
+    midnight = int(TZ.localize(datetime(local.year, local.month, local.day)).timestamp())
+    rows = wk.station_rows(local.date(), TZ, now)
+    history = {'rows': rows, 'nc_rain': False, 'stamp': [len(rows), rows[-1][0]]}
+    feed.doc = dd.build(feed.rows, dd.parse(feed.om, TZ), TZ, '12 hr', UNITS, now, feed.fetched, history)
+    feed.doc['rev'] = feed.rev
+    shown = wk.so_far(rows, midnight, now, TZ)
+    extra = {'rainToday': shown['rainToday'], 'windMax': shown['windMax'], 'obsHigh': shown['obsHigh'],
+             'obsHighTime': '2:01 PM', 'obsLow': shown['obsLow'], 'obsLowTime': '4:01 AM'}
+    base_payload = feed.payload
+    feed.payload = lambda: json.dumps(dict(json.loads(base_payload()), **extra))
+    ctx, page, errors = _open(browser, feed)
+    try:
+        _tap_day(page, feed.today)
+        _until(page, 'dd.open && !!document.querySelector("#dd-strip svg")')
+        figs = page.evaluate('[...document.querySelectorAll(".dd-fig")].map(f => f.textContent)')
+        notes = page.evaluate('[...document.querySelectorAll(".dd-note")].map(n => n.textContent)')
+        assert figs[0].startswith(f'{shown["rainToday"]:.2f}') and 'so far' in figs[0]
+        assert figs[1].startswith(str(shown['windMax'])) and figs[1].endswith('mph gusts so far')
+        assert notes[1].startswith('at 7:31')                       # the record's peak is the main screen's
+        assert notes[2] == f'so far {round(shown["obsLow"])}° at 4:01 AM to {round(shown["obsHigh"])}° at 2:01 PM'
+        assert page.evaluate('!!document.querySelector(\'#dd-strip text.dd-legend\')') or local.hour < 1
+
+        t0 = page.evaluate('dd.t0')
+        extra['windMax'] = shown['windMax'] + 2                     # a newer, stronger gust on the main screen
+        _until(page, '[...document.querySelectorAll(".dd-note")][1].textContent.startsWith("the day")')
+        assert page.evaluate('dd.t0') == t0                         # redrawn, not restarted
+
+        feed.rev = feed.rev + '-b'                                  # the engine re-read the record
+        feed.doc = dict(feed.doc, rev=feed.rev)
+        _until(page, f'dd.doc && dd.doc.rev === "{feed.rev}"')
+        assert page.evaluate('dd.t0') == t0 and page.evaluate('dd.open')
+        assert not errors
+    finally:
+        ctx.close()
+
+
+def test_the_days_alerts_and_what_counts_as_a_new_one(browser):  # noqa: F811
+    """ The plate lists the alerts whose window touches its day. An Update of
+    an alert already seen (it references the message it supersedes), or an
+    alert crossing its onset, redraws in place without restarting the 20 s; a
+    new alert, sharing no message with any seen, takes the screen back. """
+    feed = Feed()
+    mon = _date(feed, 2)
+    day0 = int(TZ.localize(datetime.strptime(mon, '%Y-%m-%d')).timestamp())
+
+    def span(refs, when, event='Wind Advisory', days=(mon,), start=day0 + 10 * 3600):
+        return {'event': event, 'tone': 'water', 'level': 'advisory', 'priority': 2, 'start': start,
+                'end': start + 8 * 3600, 'startKnown': True, 'days': list(days), 'refs': list(refs), 'whenText': when}
+
+    feed.spans = [span(['m1'], 'Mon 10 AM to 6 PM')]
+    feed.alerts = [{'event': 'Wind Advisory', 'tone': 'water', 'level': 'advisory', 'priority': 2}]
+    ctx, page, errors = _open(browser, feed)
+    chips = 'document.querySelectorAll(".dd-al").length'
+    try:
+        _tap_day(page, _date(feed, 3))                               # Tuesday: the advisory is Monday's
+        _until(page, 'dd.open')
+        assert page.evaluate(chips) == 0
+        _tap_day(page, mon)
+        _until(page, 'dd.open && !!document.querySelector("#dd-strip svg")')
+        assert page.evaluate(chips) == 1
+        assert page.evaluate('document.querySelector(".dd-al").textContent') == 'Wind AdvisoryMon 10 AM to 6 PM'
+        assert page.evaluate('document.querySelectorAll("#dd-strip .dd-rail").length') == 1
+        t0 = page.evaluate('dd.t0')
+
+        feed.spans = [span(['m2', 'm1'], 'Mon 11 AM to 7 PM', start=day0 + 11 * 3600)]   # an Update
+        _until(page, '[...document.querySelectorAll(".dd-al span")].pop().textContent === "Mon 11 AM to 7 PM"')
+        feed.spans = [span(['m2', 'm1'], 'until Mon 7 PM', start=day0 + 11 * 3600)]      # crossing its onset
+        _until(page, '[...document.querySelectorAll(".dd-al span")].pop().textContent === "until Mon 7 PM"')
+        assert page.evaluate('dd.open') and page.evaluate('dd.t0') == t0
+
+        feed.spans = feed.spans + [span(['m9'], 'Tue 4 AM to 4 PM', event='High Wind Warning', days=(_date(feed, 3),))]
+        _until(page, '!dd.open')                                     # a new alert, even for another day
+        assert not errors
+    finally:
+        ctx.close()

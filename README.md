@@ -198,6 +198,18 @@ also fill in, automatically and labelled, whenever Level III can't be reached.
   compound marks for wind-driven rain and blowing snow. Rain chance appears only
   when it matters, with the expected amount in the station's own unit. Today's
   bar carries a dot at the observed temperature.
+- Tap a day in the outlook and its detail rises over the dimmed console: one
+  sentence about the day, the rain total, the strongest gust and the high and
+  low, and a strip showing when the wind and rain come, hour by hour. The
+  sentence is built by fixed rules from the same hourly numbers the strip draws.
+  Tap another day to switch, tap the lit day or the dimmed page to close. It
+  closes on its own after 20 seconds, timed by the line along its foot; a touch
+  on it starts the 20 seconds again. For today it shows what your own station
+  recorded since midnight (rain each hour, wind and gusts, the temperature),
+  drawn solid, followed by the forecast for the rest of the day, drawn dotted.
+  Hours the station missed stay blank and hatched. Weather alerts for that day
+  are listed on it, with the hours each covers marked on the chart, so a wind
+  advisory from 10 to 6 lines up with the gusts.
 - A one-line hint about tomorrow under the headline ("Rain tomorrow",
   "Freezing rain tomorrow", "Blowing snow tomorrow"…), led by tomorrow's glyph.
   It appears only when tomorrow has a story; no line means fair weather.
@@ -410,6 +422,20 @@ python3 -m venv venv-test
 venv-test/bin/pip install -r requirements-dev.txt
 venv-test/bin/pytest
 ```
+
+To try the day detail on a laptop with a week of Seattle sample data (no
+station or Pi needed), run
+
+```bash
+venv-test/bin/python tools/preview_day_detail.py
+```
+
+It serves the real page through the real `serve.py` on 127.0.0.1 and opens it
+in your browser. Today is mid-afternoon after a wet morning, so its plate shows
+the station's record and then the forecast. Options show the other states:
+`--theme night`, `--no-tabs`, `--alert` (a fog advisory today and a wind
+advisory on the windy day), `--alerts-many`, `--alerts-stale`, `--stale`, `--missing`, `--no-history`,
+`--gap`, `--clock 22:40`, `--24h`, `--wind kph` and `--mm` (`--help` lists them). Ctrl-C stops it and removes its files.
 
 CI runs the same suite on GitHub Actions (Python 3.11) on every push and pull
 request. One guard test compares this fork's `CurrentConditions` class against
