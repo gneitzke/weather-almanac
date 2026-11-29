@@ -26,19 +26,31 @@ BASE = json.loads(Path('tests/fixtures/radar_engine_contract_payload.json').read
 UNITS = {'temp': 'F', 'precip': 'in', 'wind': 'mph'}
 
 
+def _afternoon():
+    """ A station zone where it is 2:30 PM right now. The page checks every
+    timestamp against the real clock, so the time of day is moved, not the
+    time: a test that needs the morning's record behind it cannot depend on
+    when the suite runs (it failed every night just after midnight). """
+    utc = datetime.utcnow()
+    offset = (14 * 60 + 30) - (utc.hour * 60 + utc.minute)
+    offset = (offset + 720) % 1440 - 720
+    return pytz.FixedOffset(int(round(offset / 15)) * 15)
+
+
 class Feed:
     """ The scripted engine: the band rows, the file, and what goes wrong. """
 
-    def __init__(self):
+    def __init__(self, tz=TZ):
         now = time.time()
-        local = datetime.fromtimestamp(now, TZ)
+        self.tz = tz
+        local = datetime.fromtimestamp(now, tz)
         self.today = local.date().isoformat()
-        self.om = wk.response(local.date(), TZ)
-        self.rows = wk.band_rows(self.om, self.today, (36, 48))
+        self.om = wk.response(local.date(), tz)
+        self.rows = wk.band_rows(self.om, self.today, (36, 48), tz=tz)
         self.fetched = int(now) - 1500
         self.rev = f'{self.fetched}-2026112914-a1b2c3d4'          # the engine's form: fetch-hour-hash
         self.forecast_delay = 0.0
-        self.doc = dd.build(self.rows, dd.parse(self.om, TZ), TZ, '12 hr', UNITS, now, self.fetched)
+        self.doc = dd.build(self.rows, dd.parse(self.om, tz), tz, '12 hr', UNITS, now, self.fetched)
         self.doc['rev'] = self.rev
         self.alerts, self.forecast_status, self.forecast_body = [], 200, None
         self.spans = None                                  # wx.json alertSpans, when set
@@ -308,7 +320,8 @@ def test_today_shows_the_record_with_the_main_screens_own_figures(browser):  # n
     """ Rain so far, peak gust and the high and low so far are the main
     screen's live wx.json values; the record's peak time shows only while it
     is that same gust; a refreshed record redraws without restarting the 20 s. """
-    feed = Feed()
+    feed = Feed(tz=_afternoon())
+    TZ = feed.tz
     now = time.time()
     local = datetime.fromtimestamp(now, TZ)
     midnight = int(TZ.localize(datetime(local.year, local.month, local.day)).timestamp())

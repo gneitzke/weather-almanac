@@ -199,15 +199,20 @@ class forecast():
             Valid = datetime.fromtimestamp(Valid, pytz.utc).astimezone(Tz)
 
             # Extract 'day_num' of all available daily forecasts and retrieve
-            # the forecast for the current day. The current day is the station's
-            # own date, not the day of the next hourly forecast: in the last
-            # hour before midnight that forecast belongs to tomorrow, and
-            # tomorrow's high, low and precipitation chance were shown as today's
+            # the forecast for the current day: the station's own date, not the
+            # day of the next hourly forecast. In the last hour before midnight
+            # the API has already dropped today (its daily and hourly forecasts
+            # start at midnight), so today's row is kept from the last response
+            # that carried it. Without one, today's high, low and precipitation
+            # chance are unknown rather than tomorrow's
             dailyDayNum  = list(forecast['day_num'] for forecast in dailyForecasts)
             if Now.day in dailyDayNum:
                 dailyCurrent = dailyForecasts[dailyDayNum.index(Now.day)]
+                self.dailyToday = (Now.date(), dailyCurrent)
+            elif getattr(self, 'dailyToday', (None, None))[0] == Now.date():
+                dailyCurrent = self.dailyToday[1]
             else:
-                dailyCurrent = dailyForecasts[dailyDayNum.index(hourlyLocalDay)]
+                dailyCurrent = {'air_temp_high': None, 'air_temp_low': None, 'precip_probability': None}
 
             # Extract weather variables from current hourly forecast
             Temp         = [hourlyCurrent['air_temperature'], 'c']
