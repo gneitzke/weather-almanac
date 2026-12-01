@@ -118,7 +118,10 @@ def verify(browser, server, origin, patch, theme, output):
                        frames=r['completeFrameCount'], requests=len(origin.requests)-before)
             assert latency <= 30, row
             assert max(ages) < 450, row
-            assert r['observedAt'] in read and 'min old' not in read
+            # The loop caption is the radar's only time readout (728f9af): it names
+            # the frame on screen, so the newest scan is checked as the loop's newest.
+            shown = page.evaluate('o=>({good:radarFrameLabel(radarView.good),when:radarFrameWhen(radarView.current),read:document.getElementById("rad-frame-time").textContent})', r['observedAt'])
+            assert shown['good'] == r['observedAt'] and shown['read'].startswith(shown['when']) and 'min old' not in shown['read'], (r['observedAt'], read, shown)
             assert r['completeFrameCount'] >= 8
             assert e.radar._health.snapshot()['breaker'] == 'closed'
             rows.append(row)

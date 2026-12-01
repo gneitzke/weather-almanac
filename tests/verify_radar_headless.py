@@ -347,7 +347,10 @@ def chrome(page,theme,data,output):
     assert all(abs(t['left']-x)<1 and t['w']=='1px' and t['h']=='3px' for t,x in zip(ticks,[0,57.2,114.5,171.7,228.9,286.2,343.4]))
     assert page.locator('.rad-snow-ramp,.rad-snow-label,#rad-updating').count()==0
     assert page.locator('#rad-plate').get_attribute('aria-busy') is None
-    assert page.locator('#s-radar [role="status"]').count()==1
+    # One live region per concern: problems (728f9af), the plate note, and the
+    # NWS warning health line and card (0407bdf).
+    statuses=page.locator('#s-radar [role="status"]').evaluate_all('es=>es.map(e=>e.id)')
+    assert statuses==['rad-status-say','rad-note','rad-warn-health','rad-warn-card'],statuses
     page.evaluate('clearTimeout(radarSwitch?.timer);radarSwitch=null;radarIntent.postedAt=0;radarView.zoomNote="Closest view for MRMS"')
     for state,copy_ in [('newest','Refreshing · newest frame'),('failed',"Couldn't refresh · showing "+page.evaluate('radarFrameLabel(radarView.current)')),('idle','Closest view for MRMS')]:
         page.evaluate("s=>{radarView.refresh={state:s,frameIndex:4,frameTotal:12};radarNoteRender()}",state)
@@ -416,7 +419,8 @@ def chrome(page,theme,data,output):
     assert page.locator('.rad-clear-note').count()==0
     page.screenshot(path=str(output/f'radar-v43b-mosaic-{theme}.png'))
     page.evaluate("radarView.data.sourceId='rainviewer';radarView.data.cadenceSec=600;radarSourceRender()")
-    caption('Region · new image every 10 min · RainViewer · reflectivity only')
+    # RainViewer is not the Region mosaic; the page names it for what it is.
+    caption('Worldwide blend · new image every 10 min · RainViewer · reflectivity only')
     # An automatic handoff names its target and keeps the old picture.
     page.evaluate("radarView.data.sourceId='iem-mrms-lcref';radarView.data.cadenceSec=120;radarView.refresh={state:'newest',targetMode:'site'};radarIntent.postedAt=Date.now()-800;radarSourceRender()")
     caption('Switching to Camano Island radar · showing Region · IEM / NOAA')
@@ -426,22 +430,22 @@ def chrome(page,theme,data,output):
     # Site legend keeps exactly the same outer and unit geometry.
     page.evaluate('r=>{radarView.data={...radarView.data,...r};radarView.current=null;radarLegendRender();radarSourceRender()}',dict(sourceId='iem-nexrad-n0b',sourceMode='site',siteId='KATX',scanCadenceSec=240,scanMode=None,legend=dict(radar_engine._RADAR_DISPLAY_RAMP,remapped=True),sites=[dict(id='KATX',contributing=True)]))
     widths=page.locator('#rad-ramp i').evaluate_all('es=>es.map(e=>e.getBoundingClientRect().width)')
-    assert len(widths)==10 and all(abs(a-b)<1 for a,b in zip(widths,[26.6,53.1,26.6,53.1,26.6,26.6,26.6,53.1,53.1,26.6]))
-    swatch=page.locator('#rad-ramp i').first.evaluate('e=>({color:getComputedStyle(e).backgroundColor,image:getComputedStyle(e).backgroundImage})')
-    assert swatch==dict(color='rgb(159, 159, 170)' if theme=='paper' else 'rgb(93, 96, 110)',image='none'),swatch
+    # Ramp v3 (42ef549): the site legend starts at the 15 dBZ display floor; the
+    # grey clear-air band, its swatch and its note are gone.
+    assert len(widths)==9 and all(abs(a-b)<1 for a,b in zip(widths,[31,31,62,31,31,31,62,62,31])),widths
+    swatch=page.locator('#rad-ramp i').first.evaluate('e=>getComputedStyle(e).backgroundImage')
+    assert swatch.startswith('linear-gradient('),swatch
     assert page.locator('#rad-legend').bounding_box()['width']==414 and page.locator('.rad-legend-unit').bounding_box()['width']==34
-    assert page.locator('#rad-ramp').get_attribute('aria-label')=='Reflectivity scale, 5 to 75 dBZ. Below 10 dBZ in grey: clear-air return, not precipitation.'
+    assert page.locator('#rad-ramp').get_attribute('aria-label')=='Reflectivity scale, 15 to 75 dBZ.'
     caption('Camano Island radar, high resolution · 39 mi NE · new scan every ~4 min · IEM / NOAA')
-    assert page.locator('.rad-clear-note').inner_text()=='Grey band: clear air, not rain'
+    assert page.locator('.rad-clear-note').count()==0
     assert page.locator('#rad-ramp').bounding_box()['width']==372
-    legend=page.locator('#rad-legend').bounding_box();clear=page.locator('.rad-clear-note').bounding_box()
-    assert clear['x']+clear['width']<=legend['x']+legend['width']
+    legend=page.locator('#rad-legend').bounding_box()
     assert legend['y']-box['y']+legend['height']<=73
-    assert page.locator('.rad-clear-note').evaluate("e=>getComputedStyle(e).color===getComputedStyle(document.getElementById('rad-src-cap')).color")
     page.screenshot(path=str(output/f'radar-v43b-site-{theme}.png'))
     colors=[b[k] for b in radar_engine._RADAR_RAMP['bands'] for k in ('start','end')]
     purity=page.evaluate('''colors=>{const rgb=colors.map(c=>{let e=document.createElement('i');e.style.color=c;document.body.append(e);let v=getComputedStyle(e).color;e.remove();return v});return [...document.querySelectorAll(RAD_CONTROLS+',.rad-tick,.rad-legend-unit,#rad-src-cap,#rad-note,.rad-clear-note')].every(e=>!rgb.includes(getComputedStyle(e).color));}''',colors);assert purity
-    contrast=page.evaluate('''()=>{function rgba(s){let c=document.createElement('canvas'),x=c.getContext('2d');x.fillStyle=s;x.fillRect(0,0,1,1);let a=Array.from(x.getImageData(0,0,1,1).data);a[3]/=255;return a}function lum(c){let a=c.slice(0,3).map(v=>v/255<=.04045?v/255/12.92:((v/255+.055)/1.055)**2.4);return a[0]*.2126+a[1]*.7152+a[2]*.0722}let ground=document.documentElement.dataset.theme==='night'?[255,255,255]:[0,0,0];return ['#rad-note','#rad-src-cap','.rad-clear-note','.rad-loop-read','.rad-zoom-read'].map(sel=>{let style=getComputedStyle(document.querySelector(sel)),fg=rgba(style.color),bg=rgba(style.backgroundColor);if(sel==='.rad-clear-note')bg=rgba(getComputedStyle(document.querySelector('#rad-legend')).backgroundColor);let a=bg[3]??1,mixed=bg.slice(0,3).map((v,i)=>v*a+ground[i]*(1-a)),x=lum(fg),y=lum(mixed);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);});}''')
+    contrast=page.evaluate('''()=>{function rgba(s){let c=document.createElement('canvas'),x=c.getContext('2d');x.fillStyle=s;x.fillRect(0,0,1,1);let a=Array.from(x.getImageData(0,0,1,1).data);a[3]/=255;return a}function lum(c){let a=c.slice(0,3).map(v=>v/255<=.04045?v/255/12.92:((v/255+.055)/1.055)**2.4);return a[0]*.2126+a[1]*.7152+a[2]*.0722}let ground=document.documentElement.dataset.theme==='night'?[255,255,255]:[0,0,0];return ['#rad-note','#rad-src-cap','.rad-loop-read','.rad-zoom-read'].map(sel=>{let style=getComputedStyle(document.querySelector(sel)),fg=rgba(style.color),bg=rgba(style.backgroundColor);let a=bg[3]??1,mixed=bg.slice(0,3).map((v,i)=>v*a+ground[i]*(1-a)),x=lum(fg),y=lum(mixed);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);});}''')
     assert min(contrast)>=4.5,contrast
 
     page.evaluate('''()=>{

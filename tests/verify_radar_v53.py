@@ -35,6 +35,9 @@ def verify(browser, server, origin, patch, theme, output):
     # Auto is the only source policy; this scenario measures Region.
     patch.setattr(radar_engine.RadarEngine, '_auto_source', lambda self, ctx, site_ok: 'mosaic')
     (server.root/'radar_viewed').write_text(str(time.time()))
+    # The panel has the Radar tab open: serve.py's viewing marker puts the engine
+    # in the live tier, whose loop is eight frames (e5ae407; warm is four).
+    (server.root/'radar_viewing').write_text(json.dumps(dict(since=time.time(), last=time.time())))
     app = SimpleNamespace(config=make_config(Station={'Latitude':'47.61', 'Longitude':'-122.33'}),
                           obsParser=SimpleNamespace(api_data={}))
     e = ae.AlmanacEmitter(SimpleNamespace(app=app, Obs={}, Met={}, Astro={}, Sager={}),
@@ -136,7 +139,7 @@ def verify(browser, server, origin, patch, theme, output):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--output-dir', type=Path, default=Path('/private/tmp/radar-v53-harness'))
+    parser.add_argument('--output-dir', type=Path, default=Path('/tmp/radar-v53-harness'))
     args = parser.parse_args(); args.output_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp, pytest.MonkeyPatch.context() as patch:
         patch.setenv('RADAR_NET_TEST', '0')

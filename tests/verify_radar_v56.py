@@ -1,6 +1,7 @@
 """Real loopback Smooth toggle, immutable PNG acquisition and both themes."""
 import io
 import json
+import time
 from pathlib import Path
 from PIL import Image, ImageDraw
 from PIL.PngImagePlugin import PngInfo
@@ -40,7 +41,7 @@ def publish(server,smooth):
 
 
 def main():
-    output=Path('/private/tmp/radar-v56-headless');output.mkdir(exist_ok=True)
+    output=Path('/tmp/radar-v56-headless');output.mkdir(exist_ok=True)
     results=[]
     with radar_server() as server,sync_playwright() as p:
         smooth_fixtures(server)
@@ -61,7 +62,13 @@ def main():
             for smooth in (True,False):
                 page.locator('#rad-smooth').click()
                 page.wait_for_function('(v)=>radarSmooth.pending===null&&radarSmooth.value===v',arg=smooth)
-                assert (server.root/'radar_smooth').read_text().strip()==('on' if smooth else 'off')
+                # The tap also takes camera ownership (a page owns only after a user
+                # action, 78bd36e), and the preference lands on serve.py's one writer
+                # thread after the reply (4a8eddd), so the file follows within seconds.
+                assert page.evaluate('radarIntent.owned')
+                marker=server.root/'radar_smooth';want='on' if smooth else 'off';until=time.monotonic()+5
+                while marker.read_text().strip()!=want and time.monotonic()<until:page.wait_for_timeout(50)
+                assert marker.read_text().strip()==want,(marker.read_text(),want)
                 publish(server,smooth);page.evaluate('poll(true)')
                 try:
                     page.wait_for_function('(v)=>radarView.data.tiles.smooth===v&&radarView.current?.smooth===v&&radarReady().length===8&&!radarView.holdingWindow&&!radarJobs.size&&!radarTileQueue.length&&!radarGeoQueue.length',arg=smooth,timeout=60000)
