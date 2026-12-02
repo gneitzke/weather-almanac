@@ -12,13 +12,13 @@ from unittest.mock import patch
 
 from playwright.sync_api import sync_playwright
 from tests.verify_radar_headless import AUDIT, radar_server
-from lib import almanac_emit as ae, radar_palette as rp
+from lib import almanac_emit as ae, radar_engine, radar_palette as rp
 from tests import verify_radar_v56 as smooth
 
 MEASURE = r'''()=>({zoom:radarCamera.zoom,mem:radarMemory(),reserved:radarReserved,tiles:radarTiles.size,
  geo:radarGeoTiles.size,queue:radarTileQueue.length,busy:radarTileBusy,geoBusy:radarGeoBusy,
  loaded:radarView.loaded.filter(f=>f.bitmap).length,retired:radarView.retired.filter(f=>f.bitmap).length,
- cycle:radarView.cycle.filter(f=>f.bitmap).length,holding:!!radarView.holdingWindow,
+ cycle:radarView.cycle.filter(f=>f.bitmap).length,holding:!!radarView.holdingWindow,staged:!!radarView.pendingSource,
  completed:performance.getEntriesByType('resource').filter(r=>r.name.includes('/radar/t/')).length})'''
 
 SCHEDULER = r'''()=>{
@@ -85,6 +85,9 @@ def main():
                 page.evaluate('''()=>{window.outgoing=radarView.cycle.slice();window.samples=[];window.violations=[];
                   window.take=()=>{const s=measure();samples.push(s);
                     if(s.holding&&s.loaded<4&&outgoing.some(f=>!f.bitmap||!f.bitmap.width))violations.push('lost outgoing before four');
+                    // A Smooth change is staged like a source change (03fe2ac): the
+                    // playing loop keeps every plate until the staged view is accepted.
+                    if(s.staged&&outgoing.some(f=>!f.bitmap||!f.bitmap.width))violations.push('lost outgoing while staged');
                     if(s.loaded+s.retired<s.cycle)violations.push('owned plates below playing window');
                     if(radarPlayback().some(f=>!f.bitmap||!f.bitmap.width))violations.push('playing frame lost bitmap');
                     if(samples.length<600)requestAnimationFrame(take);};requestAnimationFrame(take);}''')
@@ -92,16 +95,18 @@ def main():
                 page.wait_for_function('(v)=>radarSmooth.pending===null&&radarSmooth.value===v',arg=on)
                 publish(on);page.evaluate('poll(true)')
                 if not args.baseline:
-                    page.wait_for_function('radarView.holdingWindow')
-                    page.wait_for_function("document.getElementById('rad-note').textContent.includes('sharpening')")
-                    page.wait_for_function("getComputedStyle(document.getElementById('rad-note')).opacity==='1'")
-                    page.screenshot(path=str(args.o/f'{theme}-{"on" if on else "off"}-acquiring.png'))
+                    # The swap may finish within a frame when the other variant's
+                    # tiles are warm, so there is no acquiring phase to wait for.
+                    page.wait_for_function('(v)=>radarView.data.tiles.smooth===v&&radarView.current?.smooth===v',arg=on,timeout=60000)
+                    page.screenshot(path=str(args.o/f'{theme}-{"on" if on else "off"}-switched.png'))
                 page.wait_for_function('samples.length===600',timeout=30000)
                 rows.append(dict(state='on' if on else 'off again',**page.evaluate('measure()'),
                     minOwned=page.evaluate('Math.min(...samples.map(s=>s.loaded+s.retired))'),
                     peak=page.evaluate('Math.max(...samples.map(s=>s.mem))')))
                 if not args.baseline:
                     assert page.evaluate('violations')==[],page.evaluate('violations')
+                    # A Smooth change is staged like a source change (03fe2ac), never a held window.
+                    assert page.evaluate('samples.every(s=>!s.holding)'),page.evaluate('samples.filter(s=>s.holding).length')
                     assert page.evaluate('samples.every(s=>s.zoom===7)')
                     page.wait_for_function(drained,timeout=60000)
                     assert page.evaluate('radarView.current.smooth') is on

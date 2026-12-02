@@ -9,7 +9,7 @@ from tests.verify_radar_v59 import SCENARIO, context_page
 
 
 def main():
-    output = Path('/private/tmp/radar-v60-headless')
+    output = Path('/tmp/radar-v60-headless')
     output.mkdir(exist_ok=True)
     results = []
     # Force camera/tile damage to coincide with every playback deadline. The

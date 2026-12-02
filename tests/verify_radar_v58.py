@@ -95,6 +95,12 @@ def verify(browser, server, origin, patch, theme, output):
         raise AssertionError(state())
     try:
         page.goto(server.url+'/?tabs=1&theme='+theme);page.locator('.tab[data-screen="s-radar"]').click()
+        until(lambda r:r['ready']>=8)
+        # A page owns the camera only after a user action (78bd36e). Take it with
+        # a zoom out and back, which ends on the seeded zoom-8 manual view.
+        assert not state()['owned']
+        page.evaluate('radarZoomChange(-1)');until(lambda r:page.evaluate('radarGesture.state==="idle"&&radarCamera.zoom===7'))
+        page.evaluate('radarZoomChange(1)');until(lambda r:page.evaluate('radarGesture.state==="idle"&&radarCamera.zoom===8'))
         until(lambda r:r['ready']>=8 and r['owned'])
         # Control: precisely 15 independent tiles, six actual pool workers.
         def behavior(path,n):
@@ -152,7 +158,7 @@ def verify(browser, server, origin, patch, theme, output):
 
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--output-dir',type=Path,default=Path('/private/tmp/radar-v58-switch'));args=parser.parse_args();args.output_dir.mkdir(parents=True,exist_ok=True)
+    parser=argparse.ArgumentParser();parser.add_argument('--output-dir',type=Path,default=Path('/tmp/radar-v58-switch'));args=parser.parse_args();args.output_dir.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp,pytest.MonkeyPatch.context() as patch:
         patch.setenv('RADAR_NET_TEST','0');loopback_only_when_offline.__wrapped__(patch)
         fixture=origin_fixture.__wrapped__(Path(tmp),patch);origin=next(fixture)

@@ -96,7 +96,11 @@ def verify(browser, server, origin, monkeypatch, theme, output):
             assert payload['observedTs'] == stamp and payload['ageSec'] <= 120
             assert not samples or max(samples) <= 120
             assert payload['completeFrameCount'] >= 1 and payload['refresh']['state'] == 'idle'
-            assert max(pass_times) < radar_engine.RADAR_BUILD_DEADLINE_SEC+.4 and payload['observedAt'] in read
+            # The loop caption is the radar's only time readout (728f9af): it names
+            # the frame on screen, so the newest scan is checked as the loop's newest.
+            shown = page.evaluate('()=>({good:radarFrameLabel(radarView.good),when:radarFrameWhen(radarView.current),read:document.getElementById("rad-frame-time").textContent})')
+            assert max(pass_times) < radar_engine.RADAR_BUILD_DEADLINE_SEC+.4, (max(pass_times), radar_engine.RADAR_BUILD_DEADLINE_SEC)
+            assert shown['good'] == payload['observedAt'] and shown['read'].startswith(shown['when']), (payload['observedAt'], read, shown)
             assert page.evaluate('renderTicks') > paints
             assert not page.locator('#rad-note').inner_text().startswith("Couldn't refresh")
             assert h['breaker'] == 'closed'
@@ -106,7 +110,8 @@ def verify(browser, server, origin, monkeypatch, theme, output):
                              hedges=h['hedges'], retries=h['retries'], paintContinued=True,
                              newestPublishedDuringFetch=stamp in seen))
             print(theme, rows[-1], flush=True)
-        # Failed-but-fresh must be silent; only age > two cadences gets failure copy.
+        # Failure follows the acquisition in flight, staleness the image on screen
+        # (99d6bed, 728f9af): a failed refresh says so at any age.
         copy = page.evaluate('''()=>{
           const r=radarView.data;radarIntent.postedAt=0;radarView.zoomNote='';
           radarView.refresh={state:'failed'};
@@ -114,7 +119,7 @@ def verify(browser, server, origin, monkeypatch, theme, output):
             Date.now=()=>1000*(r.observedTs+age);radarNoteRender();texts.push(document.getElementById('rad-note').textContent);
           }return texts;
         }''')
-        assert copy[0] == copy[1] == '' and copy[2].startswith("Couldn't refresh · showing ")
+        assert all(c.startswith("Couldn't refresh · showing ") for c in copy), copy
         page.screenshot(path=str(output/f'{theme}-five-stamps.png'))
         assert not errors, errors
         result = dict(theme=theme, stamps=rows, failureCopy=copy,
