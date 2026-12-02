@@ -201,7 +201,11 @@ launch_engine(){
   # A panel with no tab bar (WFP_TABS=0) has no way to show radar, so the engine
   # runs none of it: no tile cache scan, no acquisition, no geography, no
   # listings. WFP_RADAR overrides explicitly if ever needed.
-  ( cd "$APP" && DISPLAY="$VDISP" WFP_HEADLESS=1 WFP_RADAR="${WFP_RADAR:-${WFP_TABS:-1}}" KCFG_GRAPHICS_MAXFPS=10 "$PY" main.py ) >>"$ENGINE_LOG" 2>&1 &
+  # MALLOC_MMAP_THRESHOLD_ gives each decoded radar scan (~1 MB) its own mapping,
+  # returned whole when the scan cache replaces it. With glibc's dynamic threshold
+  # the scans land in the main heap and replaced ones leave holes it cannot give
+  # back, so RSS keeps creeping for hours. glibc reads this only at startup.
+  ( cd "$APP" && DISPLAY="$VDISP" WFP_HEADLESS=1 WFP_RADAR="${WFP_RADAR:-${WFP_TABS:-1}}" KCFG_GRAPHICS_MAXFPS=10 MALLOC_MMAP_THRESHOLD_=131072 "$PY" main.py ) >>"$ENGINE_LOG" 2>&1 &
   ENGINE_PID=$!
   ENGINE_GRACE=6                                   # ~90s warmup before the freshness check judges it
 }
