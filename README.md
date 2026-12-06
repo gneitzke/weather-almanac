@@ -250,7 +250,10 @@ also fill in, automatically and labelled, whenever Level III can't be reached.
   for the next hour or two; the model is better for the rest of the day. The
   curve arrives at the model's own peak, labelled at its hour, which always
   matches the printed HIGH. Without hourly data it draws nothing ahead rather
-  than guess.
+  than guess. The curve and the tint under it are coloured by temperature: blue
+  at 32°F (0°C) and below, the text colour at 60°F, vermilion at 85°F and above.
+  The colours are tied to those temperatures, not to the day's own range, so a
+  mild day looks mild and a hot one looks hot.
 - Honesty about silence. The masthead reads STALE when nothing new is reaching
   the screen, and SILENT when the engine is fine but the station has stopped
   reporting. `/health` reports the same difference. Before the first frame ever

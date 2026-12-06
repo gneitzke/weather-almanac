@@ -252,8 +252,9 @@
   .spark { display: block; }
   .spark-base { stroke: var(--rule); stroke-width: 1; }
   .spark-tick { stroke: var(--rule); stroke-width: 1; }
-  .spark-obs  { fill: none; stroke: var(--ink); stroke-width: 3.4; }
-  .spark-fx   { fill: none; stroke: var(--ink-soft); stroke-width: 2.6; stroke-dasharray: 0.5 4; stroke-linecap: round; }
+  .spark-obs  { fill: none; stroke: url(#temptone); stroke-width: 3.4; }
+  .spark-fill { fill: url(#temptone); fill-opacity: 0.16; }
+  .spark-fx   { fill: none; stroke: url(#temptone); stroke-width: 2.6; stroke-dasharray: 0.5 4; stroke-linecap: round; }
   .spark-lbl  { fill: var(--ink-soft); font-size: 11.5px; letter-spacing: 0.04em; }
   .spark-pt   { fill: var(--paper); stroke: var(--ink); stroke-width: 1.7; }
   .spark-drop { stroke: var(--rule-faint); stroke-width: 1; }
@@ -1353,9 +1354,15 @@
         <!-- today's temperature curve · 00:00→24:00 · observed solid, forecast dotted -->
         <svg class="spark" width="350" height="104" viewBox="0 0 350 104">
           <defs>
-            <linearGradient id="tempfill" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" style="stop-color:var(--accent); stop-opacity:0.20"/>
-              <stop offset="1" style="stop-color:var(--accent); stop-opacity:0"/>
+            <!-- temperature colour: water blue when cold, ink when mild, vermilion
+                 when hot. Anchored to fixed temperatures (renderSpark places y1/y2
+                 in chart space each render), so a colour means the same
+                 temperature on every day. userSpaceOnUse: a bounding-box gradient
+                 would vanish on a perfectly flat line. -->
+            <linearGradient id="temptone" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="84" y2="20">
+              <stop offset="0"     style="stop-color:var(--water)"/>
+              <stop offset="0.528" style="stop-color:var(--ink)"/>
+              <stop offset="1"     style="stop-color:var(--accent)"/>
             </linearGradient>
           </defs>
           <line class="spark-base" x1="0" y1="88" x2="350" y2="88"/>
@@ -3595,6 +3602,18 @@
     if (tmax - tmin < 1) { tmax = tmin + 1; }
     function Y(T) { return yBot - (T - tmin) / (tmax - tmin) * (yBot - yTop); }
 
+    /* colour ramp: pin #temptone's ends to fixed temperatures in today's chart
+       space. 32°F is the water blue, 85°F the vermilion (the 60°F ink stop sits
+       at offset 0.528 in the markup); pad spreading holds anything colder or
+       hotter at the end colours. A °C console gets the same temperatures. */
+    var celsius = /C$/.test(data.tempUnit || "");
+    function inUnit(f) { return celsius ? (f - 32) * 5 / 9 : f; }
+    var tone = document.getElementById("temptone");
+    if (tone) {
+      tone.setAttribute("y1", Y(inUnit(32)).toFixed(2));
+      tone.setAttribute("y2", Y(inUnit(85)).toFixed(2));
+    }
+
     /* observed points: obsLow, obsHigh, now — sorted by time */
     var obs = [];
     if (isNum(data.obsLow)) obs.push({ h: hm(data.obsLowTime), T: data.obsLow, tag: "low" });
@@ -3615,7 +3634,7 @@
     var obsPath = smooth(pts);
 
     /* fill under observed curve to baseline */
-    el("path", { fill: "url(#tempfill)",
+    el("path", { class: "spark-fill",
       d: obsPath + " L " + nowX.toFixed(1) + " " + base + " L 0 " + base + " Z" }, g);
 
     /* forecast (dotted): now -> through the real hourly points. No hourly data
