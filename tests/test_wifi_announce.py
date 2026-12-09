@@ -87,9 +87,9 @@ def test_usage():
 def test_the_keepalive_announces_every_check_and_keeps_one_line_a_minute():
     sh = (KIOSK / 'wifi-keepalive.sh').read_text()
     assert 'ANNOUNCE="${WIFI_ANNOUNCE:-/usr/local/sbin/wifi-announce}"' in sh
-    body = sh[sh.index('exec 9>/run/wifi-keepalive.lock'):]
+    body = sh[sh.index('exec 9>"$RUN_DIR/wifi-keepalive.lock"'):]
     # after the lock (serialized with recovery), before the nudge and the probe
-    assert body.index('"$ANNOUNCE" "$IFACE"') < body.index('bridge nudge to last LAN viewer') < body.index('if probe "$PEER"')
+    assert body.index('"$ANNOUNCE" "$IFACE"') < body.index('bridge nudge to last LAN viewer') < body.index('if [ -n "$PEER" ] && probe "$PEER"')
     assert 'log "announce failed: ${out:-no output}"' in sh                 # a failure gets its own line
     assert '; $announced; no recovery needed"' in sh                       # success rides on the peer line
     setup = (KIOSK / 'PI4-SETUP.md').read_text()

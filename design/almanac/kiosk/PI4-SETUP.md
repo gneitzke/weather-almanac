@@ -98,6 +98,16 @@ until a power-cycle. Two things guard against it:
    in); set `WIFI_PEER=<ip>` in `/etc/default/wifi-keepalive` only to probe a
    different always-on host.
 
+   No default route means the wifi itself is down, and that counts as a miss.
+   After three misses the keepalive runs `nmcli device connect` and keeps
+   retrying every minute until the link returns. The cooldown does not apply
+   here, because a link that is already down has nothing to bounce. This matters
+   because of how NetworkManager reacts when every access point rejects
+   association for a minute or two, which the mesh does when it restarts: it
+   files the timeouts as `no-secrets` and stops autoconnecting until someone
+   acts. On 2026-12-08 that left the Pi 4 offline for 26 hours, until a
+   power-cycle. An explicit connect clears that block.
+
    It also sends a *bridge nudge* every check: a couple of unicast pings to the
    most recent LAN device that viewed the console (the server records it in
    `/tmp/wfp_data/last_viewer`). On a multi-node mesh the node bridging the Pi
