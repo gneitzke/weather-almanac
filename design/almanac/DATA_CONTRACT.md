@@ -53,8 +53,12 @@ the HTML shows an em-dash for null. Emitter converts from the app's
   // for a field whose hours are incomplete.
   // code comes from the same hours on evidence (almanac_day_detail.day_code):
   // a wet code only where its hour has a measurable amount in the rain unit,
-  // a thunderstorm code where its hour or a neighbouring one does, the most
-  // severe such code winning; otherwise the most frequent sky code over the
+  // a thunderstorm code where its hour or a neighbouring one does. A storm
+  // wins; otherwise rain or snow, whichever is most of the wet hours' water
+  // (Open-Meteo's rain + showers against the rest of precipitation), names
+  // the day, and its most severe code is used (one 36 F "heavy snow" hour
+  // in a day of rain made a snow day, live 2026-12-10); without that split
+  // the most severe wet code wins. Otherwise the most frequent sky code over the
   // daylight hours. Open-Meteo's daily code is the worst hourly code over the
   // stamps 00:00..23:00 whatever the amount, so a trace of drizzle stamped
   // 00:00 (the previous evening) named a dry day "Rain" (live, 2026-12-02).

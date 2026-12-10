@@ -442,3 +442,52 @@ def test_the_plate_and_the_band_agree_on_a_trace_day():
     doc = dd.build(rows, dd.parse(om, TZ), TZ, '12 hr', UNITS, _at(2026, 11, 27, 22), 0)
     sun = _day(doc, '2026-11-29')
     assert rows[1]['code'] == 3 and not sun['lede'].startswith(('Rain', 'A brief'))
+
+
+# ---------------------------------------------------------------- rain or snow, by the water
+def _split(changes):
+    """ Like _coded, with Open-Meteo's rain/showers split: `changes` maps a
+    stamp to (code, precip, liquid); every other hour's water is all rain. """
+    om, _ = _coded({k: (c, p) for k, (c, p, _) in changes.items()})
+    om['hourly']['rain'] = list(om['hourly']['precipitation'])
+    om['hourly']['showers'] = [0.0] * len(om['hourly']['precipitation'])
+    for k, (_, _, liquid) in changes.items():
+        om['hourly']['rain'][k] = liquid
+    return om, wk.band_rows(om, START.isoformat())
+
+
+# Thu 10 Dec 2026, as the live API sent it (GFS/HRRR): a wet afternoon of rain,
+# then one 'heavy snow' hour at 36 F that was mostly rain by its own split
+THURSDAY = {35: (61, 0.087, 0.087), 36: (63, 0.098, 0.098), 37: (63, 0.213, 0.213), 38: (63, 0.114, 0.114),
+            39: (55, 0.043, 0.043), 41: (75, 0.339, 0.15), 42: (73, 0.126, 0.102), 43: (71, 0.071, 0.067),
+            47: (73, 0.126, 0.102)}
+
+
+def test_one_heavy_snow_hour_does_not_make_a_rain_day_snow():
+    om, rows = _split(THURSDAY)
+    assert om['daily']['weather_code'][1] == 75                     # what the API says
+    assert rows[1]['code'] == 63                                     # what the water says: moderate rain
+    doc = dd.build(rows, dd.parse(om, TZ), TZ, '12 hr', UNITS, _at(2026, 11, 27, 22), 0)
+    assert 'snow' not in _day(doc, '2026-11-29')['lede'].lower()
+
+
+def test_a_day_whose_water_is_mostly_snow_is_still_snow():
+    om, rows = _split({k: (73, 0.04, 0.0) for k in range(30, 44)})
+    assert rows[1]['code'] == 73
+    doc = dd.build(rows, dd.parse(om, TZ), TZ, '12 hr', UNITS, _at(2026, 11, 27, 22), 0)
+    assert _day(doc, '2026-11-29')['lede'].startswith('Snow')
+
+
+def test_a_rain_coded_day_that_falls_as_snow_is_named_snow_at_the_same_intensity():
+    om, rows = _split({k: (63, 0.04, 0.005) for k in range(30, 44)})
+    assert rows[1]['code'] == 73
+
+
+def test_without_the_split_the_codes_still_decide():
+    om, rows = _coded({k: (c, p) for k, (c, p, _) in THURSDAY.items()})
+    assert rows[1]['code'] == 75                                     # older responses keep the old rule
+
+
+def test_a_storm_still_outranks_the_phase():
+    om, rows = _split({40: (95, 0.15, 0.15), 41: (75, 0.4, 0.0)})
+    assert rows[1]['code'] == 95
