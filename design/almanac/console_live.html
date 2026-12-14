@@ -1636,6 +1636,9 @@
       <button class="tab" data-screen="s-sager">Sager</button>
       <button class="tab" data-screen="s-radar" hidden>Radar</button>
       <span class="spacer"></span>
+      <!-- full screen for a browser or a Home Assistant frame: shown only with
+           ?fullscreen=1 where the Fullscreen API is allowed, so never on the kiosk -->
+      <button class="tab" id="fsbtn" type="button" aria-pressed="false" hidden>Full screen</button>
       <button class="tab" id="simbtn" title="Demonstrate the live lightning panel">
         <svg class="bolt-ic" width="6" height="9" viewBox="0 0 8 12" style="vertical-align:-1px"><path d="M4.6 0 L0 7 h2.8 L1.8 12 L8 4.6 H4.8 L6.2 0 Z"/></svg>
         Simulate strike
@@ -1754,6 +1757,42 @@
     /* tab bar is hidden by default (this kiosk has no working touch); show it
        only when ?tabs=1 is set */
     if (q.get("tabs") === "1" || q.has("tabs")) document.documentElement.dataset.tabs = "on";
+  })();
+
+  /* ———— full screen (?fullscreen=1): for a browser tab or an iframe with
+     allow="fullscreen" (the Home Assistant tab). The kiosk never sets it: it is
+     already full screen. Hidden where the API is unavailable, which includes an
+     iframe without that permission and iPhone Safari. On a touch screen the
+     artboard is landscape, so full screen also asks for landscape (Android). */
+  (function () {
+    var btn = $("fsbtn"), root = document.documentElement;
+    if (!btn || new URLSearchParams(location.search).get("fullscreen") !== "1") return;
+    if (!(document.fullscreenEnabled || document.webkitFullscreenEnabled)) return;
+    function current() { return document.fullscreenElement || document.webkitFullscreenElement || null; }
+    function sync() {
+      var on = !!current();
+      btn.textContent = on ? "Exit full screen" : "Full screen";
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+    btn.addEventListener("click", function () {
+      if (current()) {
+        var exit = document.exitFullscreen || document.webkitExitFullscreen;
+        if (exit) { var e = exit.call(document); if (e && e.catch) e.catch(function () {}); }
+        return;
+      }
+      var req = root.requestFullscreen || root.webkitRequestFullscreen;
+      var r = req.call(root, { navigationUI: "hide" });
+      function landscape() {
+        if (screen.orientation && screen.orientation.lock && matchMedia("(pointer: coarse)").matches) {
+          screen.orientation.lock("landscape").catch(function () {});
+        }
+      }
+      if (r && r.then) r.then(landscape).catch(function () {}); else landscape();
+    });
+    document.addEventListener("fullscreenchange", sync);
+    document.addEventListener("webkitfullscreenchange", sync);
+    sync();
+    btn.hidden = false;
   })();
 
   /* ———— fit the fixed 1024x600 artboard to the actual panel ———— */

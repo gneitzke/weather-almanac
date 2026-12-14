@@ -83,6 +83,35 @@ Every gauge and the 2s updates render client-side, so the Pi only ships the JSON
 feed. Binding `0.0.0.0` also makes `wx.json` LAN-readable; leave it at the default
 `127.0.0.1` if you only ever view on the Pi itself.
 
+URL options, combined with `&`:
+
+- `tabs=1` shows the tab bar (Observations, Moon & Sky, Lightning, Sager, Radar).
+- `theme=night` or `theme=paper` picks the dark or light theme.
+- `fullscreen=1` adds a **Full screen** button to the tab bar, so it needs `tabs=1`.
+  The button appears only where the browser allows full screen. On Android,
+  going full screen also turns the page to landscape. iPhone browsers have no
+  full screen for web pages, so the button stays hidden there; turn the phone
+  sideways instead. The kiosk URL never sets this option.
+
+### In a Home Assistant tab
+
+Show the page in a Webpage (iframe) card or dashboard pointed at
+```
+http://<console-host>:8137/index.html?theme=night&tabs=1&fullscreen=1
+```
+- The console sends no `X-Frame-Options` or `Content-Security-Policy`, so any
+  origin can frame it, and it needs no login.
+- Give the frame `allow="fullscreen"`, or the button stays hidden. If the
+  frame is sandboxed, include `allow-scripts allow-same-origin`, because the
+  page fetches its own `wx.json`.
+- The console is served over plain HTTP, so Home Assistant must be opened over
+  `http://` too. An `https://` Home Assistant page blocks an `http://` frame as
+  mixed content. The frame is loaded by each viewer's own browser, so that
+  device must be able to reach the console host.
+- The layout is a fixed 1024x600 landscape design scaled to the frame. It reads
+  well on a desktop, a tablet or a phone held sideways, and comes out small on
+  a phone held upright.
+
 ## Run headless: no local screen, view from a laptop
 
 For a box with no monitor (a headless Pi, a spare server), run the launcher in
