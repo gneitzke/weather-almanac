@@ -81,7 +81,7 @@
     --dot:        rgba(248, 244, 234, 0.55);
     --accent:     #E07B55;
     --water:      #7EA6BF;
-    --snow:       #D3E3EE;
+    --snow:       #EEF3F7;
     --ice:        #9466AA;   /* 4.0:1 on the plate, 1.7:1 darker than --water */
     --brass:      #C6A44E;
     --verdigris:  #7FAE99;
@@ -120,7 +120,7 @@
       --dot:        rgba(248, 244, 234, 0.55);
       --accent:     #E07B55;
       --water:      #7EA6BF;
-      --snow:       #D3E3EE;
+      --snow:       #EEF3F7;
       --ice:        #9466AA;
       --brass:      #C6A44E;
       --verdigris:  #7FAE99;
@@ -1201,6 +1201,8 @@
      rain: plum, the hazard, lighter or darker than rain as well as another hue */
   .dd-bar.dd-snow { fill: var(--snow); stroke: var(--water); stroke-width: 1; }
   .dd-bar.dd-ice  { fill: var(--ice); }
+  .dd-snowline    { stroke: var(--water); stroke-width: 1.1; }
+  .dd-snowtex.fc  { opacity: 0.45; }
   .dd-brk   { fill: none; stroke: var(--water); stroke-width: 1.5; }
   .dd-now   { stroke: var(--accent); stroke-width: 2; }
   .dd-dry   { fill: var(--dd-soft); font-family: var(--sans); font-size: 14.5px; }
@@ -3131,6 +3133,10 @@
     var obs = today && day.obs && Array.isArray(day.obs.intv) ? day.obs : null;
     var fc = today ? " fc" : "";
     var s = '<svg width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Wind and rain hour by hour">';
+    /* snow's texture: dense lines the other way from the no-data hatch, so a
+       snowy hour reads as snow on any panel, whatever its colour cast */
+    s += '<defs><pattern id="dd-snowhatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">' +
+         '<line class="dd-snowline" x1="0" y1="0" x2="0" y2="4"/></pattern></defs>';
     function rect(a, b, cls) { return '<rect class="' + cls + '" x="' + f(a) + '" y="' + top + '" width="' + f(Math.max(0, b - a)) + '" height="' + (base - top) + '"/>'; }
     var sun = day.sun && isNum(day.sun.rise) && isNum(day.sun.set) ? day.sun : null;
     if (sun) { s += rect(X(day.start), X(sun.rise), "dd-night") + rect(X(sun.set), X(day.end), "dd-night"); }
@@ -3240,6 +3246,7 @@
       var sh = isNum(p[4]) && p[4] > 0 ? hh * clamp(p[4] / p[1], 0, 1) : 0, rh = hh - sh, w = Math.max(1, b - a);
       if (rh > 0.5) s += '<rect class="dd-bar' + (p[5] ? " dd-ice" : "") + fc + '" x="' + f(a) + '" y="' + f(rBot - rh) + '" width="' + f(w) + '" height="' + f(rh) + '"/>';
       if (sh > 0.5) s += '<rect class="dd-bar dd-snow' + fc + '" x="' + f(a + 0.5) + '" y="' + f(rBot - hh + 0.5) + '" width="' + f(Math.max(0.5, w - 1)) + '" height="' + f(Math.max(0.5, sh - 1)) + '"/>';
+      if (sh > 0.5) s += '<rect class="dd-snowtex' + fc + '" fill="url(#dd-snowhatch)" x="' + f(a + 0.5) + '" y="' + f(rBot - hh + 0.5) + '" width="' + f(Math.max(0.5, w - 1)) + '" height="' + f(Math.max(0.5, sh - 1)) + '"/>';
     });
     var recWet = false;
     if (obs) obs.intv.forEach(function (p) {

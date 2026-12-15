@@ -522,10 +522,11 @@ def test_a_wintry_day_names_its_figure_and_draws_snow_pale(browser, liquid, key,
           unit: document.querySelector(".dd-facts .dd-fig .u").textContent,
           lanes: [...document.querySelectorAll("#dd-strip .dd-lane")].map(t => t.textContent),
           hollow: document.querySelectorAll("#dd-strip .dd-snow").length,
+          tex: document.querySelectorAll("#dd-strip .dd-snowtex").length,
           solid: document.querySelectorAll("#dd-strip .dd-bar:not(.dd-snow)").length
         }))()''')
         assert got['key'] == key and got['unit'] == unit and lane in got['lanes']
-        assert got['hollow'] == 24                                    # every snowy hour drawn pale
+        assert got['hollow'] == 24 and got['tex'] == 24               # every snowy hour pale and hatched
         assert got['solid'] == (0 if liquid == 0 else 24)             # the rain beneath it solid
         assert errors == []
     finally:
