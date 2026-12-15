@@ -101,6 +101,17 @@ and high so far. Hours the station missed stay blank.
 
 ![Today in the afternoon: rain recorded from 5 to 11 AM and a 36 mph gust at 7:31 AM, then a dry, calm forecast for the rest of the day](design/almanac/screenshots/day-detail-today.png)
 
+Winter days say what falls. Each hour's bar is split by the forecast's own
+rain and snowfall amounts: rain is solid blue, freezing rain is plum, and snow
+is pale and hatched, so the three read apart on a panel across the room and not
+by colour alone. A day is called snow when at least three quarters of its water
+falls as snow, rain when no more than a quarter does, and rain and snow in
+between; freezing rain is named whenever it is forecast. A snow day's big figure
+is the snowfall depth, with the water it melts to underneath. The day below
+starts as rain, turns to freezing rain at noon and to snow by evening.
+
+![An icy Thursday: rain overnight, freezing rain from 9 AM to 4 PM, then snow; 0.88 in of water, 0.30 in of it freezing rain, up to 4 in of snow](design/almanac/screenshots/day-detail-winter.png)
+
 The classic six-panel console (the upstream default), for comparison:
 
 ![The classic six-panel console](design/almanac/screenshots/classic.png)
@@ -211,8 +222,11 @@ also fill in, automatically and labelled, whenever Level III can't be reached.
   a rising smoke event shows before the number climbs.
 - A 7-day outlook band. Each day's low and high is drawn as a bar on one shared
   axis, so a cool-down is visibly a shorter, lower bar. Condition glyphs sit
-  beside the highs: sun, cloud, fog, rain, snow, thunderstorm, wind, and the
-  compound marks for wind-driven rain and blowing snow. Rain chance appears only
+  beside the highs: sun, cloud, fog, freezing fog, rain, snow, rain and snow,
+  freezing rain, thunderstorm, wind, and the compound marks for wind-driven
+  rain, blowing snow and wind-driven rain and snow. A day's glyph follows what
+  most of its water falls as, not the worst hour in it, so a rainy day with an
+  hour of wet flakes at dawn still reads as rain. Rain chance appears only
   when it matters, with the expected amount in the station's own unit. Today's
   bar carries a dot at the observed temperature.
 - Tap a day in the outlook and its detail rises over the dimmed console: one
@@ -226,9 +240,13 @@ also fill in, automatically and labelled, whenever Level III can't be reached.
   drawn solid, followed by the forecast for the rest of the day, drawn dotted.
   Hours the station missed stay blank and hatched. Weather alerts for that day
   are listed on it, with the hours each covers marked on the chart, so a wind
-  advisory from 10 to 6 lines up with the gusts.
+  advisory from 10 to 6 lines up with the gusts. Precipitation bars show its
+  type: solid blue rain, plum freezing rain, pale hatched snow. A snow day leads
+  with the snowfall depth (inches or centimetres, following the station's units)
+  and a mixed day with its water total, split into rain and snow.
 - A one-line hint about tomorrow under the headline ("Rain tomorrow",
-  "Freezing rain tomorrow", "Blowing snow tomorrow"…), led by tomorrow's glyph.
+  "Freezing rain tomorrow", "Rain and snow tomorrow", "Freezing fog
+  tomorrow"…), led by tomorrow's glyph.
   It appears only when tomorrow has a story; no line means fair weather.
 - The Radar tab described above.
 - A rainfall gauge scaled by intensity rather than linearly. The five named
@@ -309,13 +327,21 @@ If you want to restrict the server back to the Pi only (no LAN access), remove
 that line from `~/.config/systemd/user/almanac-kiosk.service` and run
 `systemctl --user daemon-reload && systemctl --user restart almanac-kiosk`.
 
+A few URL options suit other screens: `?tabs=1` shows the tab bar, `?theme=night`
+or `?theme=paper` fixes the theme, and `?fullscreen=1` adds a Full screen button
+to the tab bar. The same page works as a Home Assistant dashboard tab on phones
+and desktops; the iframe setup is under "In a Home Assistant tab" in
+[`design/almanac/kiosk/README.md`](design/almanac/kiosk/README.md). Keep it on
+the home network: the page has no login.
+
 On a mesh Wi-Fi network, install the Wi-Fi keepalive as well. Some mesh systems
 pass no broadcasts to their wireless clients, so other devices can find the Pi
 only through the mesh's own record of it, and that record goes stale after the
 Pi moves to another access point. The console keeps running but drops off the
 LAN: on one test network a Pi stayed unreachable for nine hours. The keepalive
 announces the Pi's address every minute, so a stale record lasts a minute at
-most. Setup is under "WiFi: keep the box on the LAN" in
+most. If the Wi-Fi link drops altogether, the keepalive reconnects it, so a Pi
+that loses its access point comes back without a power cycle. Setup is under "WiFi: keep the box on the LAN" in
 [`design/almanac/kiosk/PI4-SETUP.md`](design/almanac/kiosk/PI4-SETUP.md).
 
 ### Do I need a WeatherFlow Tempest?
