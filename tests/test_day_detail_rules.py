@@ -451,8 +451,10 @@ def _split(changes):
     om, _ = _coded({k: (c, p) for k, (c, p, _) in changes.items()})
     om['hourly']['rain'] = list(om['hourly']['precipitation'])
     om['hourly']['showers'] = [0.0] * len(om['hourly']['precipitation'])
-    for k, (_, _, liquid) in changes.items():
+    om['hourly']['snowfall'] = [0.0] * len(om['hourly']['precipitation'])
+    for k, (_, p, liquid) in changes.items():
         om['hourly']['rain'][k] = liquid
+        om['hourly']['snowfall'][k] = round((p - liquid) * 7, 3)     # Open-Meteo's 7:1 in inches
     return om, wk.band_rows(om, START.isoformat())
 
 
@@ -491,3 +493,70 @@ def test_without_the_split_the_codes_still_decide():
 def test_a_storm_still_outranks_the_phase():
     om, rows = _split({40: (95, 0.15, 0.15), 41: (75, 0.4, 0.0)})
     assert rows[1]['code'] == 95
+
+
+
+# ---------------------------------------------------------------- mixed days, ice and rime
+# Sun 20 Dec 2026, as the live API sent it: 0.74 in of snow's water to 0.41 in
+# of rain at 32-36 F. The NWS: "rain and snow, little or no accumulation".
+SUNDAY = {k: (73, 0.06, 0.02) for k in range(25, 37)} | {k: (63, 0.09, 0.07) for k in range(37, 43)}
+
+
+def _plate(om, rows, iso='2026-11-29'):
+    return _day(dd.build(rows, dd.parse(om, TZ), TZ, '12 hr', UNITS, _at(2026, 11, 27, 22), 0), iso)
+
+
+def test_a_day_of_both_is_a_mix_and_says_so():
+    om, rows = _split(SUNDAY)
+    assert rows[1]['phase'] == 'mix'
+    day = _plate(om, rows)
+    assert day['phase'] == 'mix' and day['lede'].startswith('Rain and snow')
+    snow = day['facts']['snow']
+    assert snow['unit'] == 'in' and snow['water'] == '0.60' and snow['rain'] == '0.66'
+    assert snow['depth'] == '4'                                       # 0.60 in of water at 7:1
+    assert all(p[4] is not None for p in day['intv'])                 # each hour carries its snow's water
+
+
+def test_a_day_that_is_three_quarters_snow_is_snow():
+    om, rows = _split({k: (73, 0.06, 0.01) for k in range(25, 43)})
+    assert rows[1]['phase'] == 'snow' and rows[1]['code'] == 73
+    day = _plate(om, rows)
+    assert day['lede'].startswith('Snow') and day['facts']['snow']['depth'] == '6'
+
+
+def test_rain_days_carry_no_snow_figure():
+    om, rows = _split(THURSDAY)
+    day = _plate(om, rows)
+    assert rows[1]['phase'] == 'rain' and day['facts']['snow'] is None
+
+
+def test_freezing_rain_outranks_heavier_rain_and_snow():
+    om, rows = _split({k: (61, 0.05, 0.05) for k in range(30, 36)} | {36: (56, 0.02, 0.02)})
+    assert rows[1]['code'] == 56                                      # freezing drizzle beats light rain
+    om, rows = _split({k: (73, 0.06, 0.0) for k in range(25, 40)} | {40: (66, 0.03, 0.03)})
+    assert rows[1]['code'] == 66
+    assert _plate(om, rows)['lede'].startswith('Snow and freezing rain')
+    assert E_tomorrow(rows) == 'Freezing rain tomorrow'
+
+
+def test_freezing_fog_is_named():
+    om, rows = _coded({k: (48, 0.0) for k in range(25, 49)})
+    assert rows[1]['code'] == 48
+    assert E_tomorrow(rows) == 'Freezing fog tomorrow'
+    om, rows = _coded({k: (45, 0.0) for k in range(25, 49)})
+    assert E_tomorrow(rows) == 'Fog tomorrow'
+
+
+def test_a_mixed_tomorrow_says_rain_and_snow():
+    om, rows = _split(SUNDAY)
+    assert E_tomorrow(rows) == 'Rain and snow tomorrow'
+
+
+def test_metric_snowfall_is_in_centimetres():
+    om, rows = _split({k: (73, 1.5, 0.2) for k in range(25, 43)})
+    for k in range(25, 43):
+        om['hourly']['snowfall'][k] = 0.9                             # cm, as Open-Meteo sends with mm
+    rows = wk.band_rows(om, START.isoformat(), rain_unit='mm')
+    day = _day(dd.build(rows, dd.parse(om, TZ), TZ, '12 hr', dict(UNITS, precip='mm'), _at(2026, 11, 27, 22), 0),
+               '2026-11-29')
+    assert day['facts']['snow']['unit'] == 'cm' and day['facts']['snow']['depth'] == '16'

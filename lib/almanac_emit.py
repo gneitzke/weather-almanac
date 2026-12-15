@@ -500,7 +500,7 @@ class AlmanacEmitter:
                    # rain and showers split each hour's water from snow's, so a
                    # day is named by what most of it falls as (day_code)
                    '&hourly=temperature_2m,precipitation,precipitation_probability,'
-                   'wind_speed_10m,wind_gusts_10m,wind_direction_10m,weather_code,rain,showers'
+                   'wind_speed_10m,wind_gusts_10m,wind_direction_10m,weather_code,rain,showers,snowfall'
                    '&wind_speed_unit=kmh'
                    f'&precipitation_unit={precip_unit}'
                    f'&temperature_unit={unit}&forecast_days=8&timezone=auto')
@@ -647,15 +647,19 @@ class AlmanacEmitter:
             if code is not None and code >= 95:
                 return 'Thunderstorms tomorrow'
             windy = gust is not None and gust >= cls.WINDY_GUST_KMH
-            if code in (71, 73, 75, 77, 85, 86):
-                return 'Blowing snow tomorrow' if windy else 'Snow tomorrow'
             if code in (56, 57, 66, 67):
                 return 'Freezing rain tomorrow'   # the one rain worth distinguishing: it's a hazard
+            if t.get('phase') == 'mix' and code in (51, 53, 55, 61, 63, 65, 80, 81, 82, 71, 73, 75, 77, 85, 86):
+                return 'Rain and snow tomorrow'
+            if code in (71, 73, 75, 77, 85, 86):
+                return 'Blowing snow tomorrow' if windy else 'Snow tomorrow'
             if code in (51, 53, 55, 61, 63, 65, 80, 81, 82):
                 return 'Wind-driven rain tomorrow' if windy else 'Rain tomorrow'
             if gust is not None and gust >= cls.WINDY_GUST_KMH:
                 return 'Windy tomorrow'
-            if code in (45, 48):
+            if code == 48:
+                return 'Freezing fog tomorrow'    # rime: it ices roads and windshields
+            if code == 45:
                 return 'Fog tomorrow'
         except Exception:                                                 # noqa: BLE001
             pass

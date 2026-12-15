@@ -127,11 +127,12 @@ def _epoch(stamp, offset, tz):
 def parse(om, tz):
     """ The forecast response -> (hours, suns), or None when it carries no
     usable hourly block. hours: tuple of (epoch, temp, precip, pp, wind_kmh,
-    gust_kmh, dir, code, liquid) sorted by epoch, any field None when missing.
+    gust_kmh, dir, code, liquid, snowfall) sorted by epoch, any field None when missing.
     liquid is the hour's rain plus showers, in the precipitation's own unit;
     the rest of precip is snow's water (Open-Meteo: precipitation = rain +
     showers + snowfall water equivalent, checked live 2026-12-09 in inch and
-    mm). None when the response leaves either out.
+    mm). None when the response leaves either out. snowfall is the snow the
+    hour lays down as depth, in inches with inch precipitation, else cm.
     suns: {iso_date: (sunrise_epoch, sunset_epoch)}. Never raises. """
     try:
         offset = _num(om.get('utc_offset_seconds'))
@@ -144,14 +145,14 @@ def parse(om, tz):
 
         cols = [col(n) for n in ('temperature_2m', 'precipitation', 'precipitation_probability',
                                  'wind_speed_10m', 'wind_gusts_10m', 'wind_direction_10m', 'weather_code')]
-        rain, showers = col('rain'), col('showers')
+        rain, showers, snowfall = col('rain'), col('showers'), col('snowfall')
         hours = []
         for i, stamp in enumerate(times):
             t = _epoch(stamp, offset, tz)
             if t is None:
                 continue
             liquid = rain[i] + showers[i] if rain[i] is not None and showers[i] is not None else None
-            hours.append((t,) + tuple(c[i] for c in cols) + (liquid,))
+            hours.append((t,) + tuple(c[i] for c in cols) + (liquid, snowfall[i]))
         hours.sort(key=lambda h: h[0])
         daily = om.get('daily') or {}
         suns = {}
@@ -203,9 +204,13 @@ def daily_from_hourly(rows, parsed, tz, precip_unit='in'):
             if whole and all(h[5] is not None for h in intv):
                 row['gust'] = int(round(max(h[5] for h in intv)))       # km/h, the band's fixed unit
             if whole and all(h[7] is not None and h[2] is not None for h in intv):
-                code = day_code(intv, parsed[1].get(row['date']), PRECIP_FLOOR[precip_unit])
+                floor = PRECIP_FLOOR[precip_unit]
+                code = day_code(intv, parsed[1].get(row['date']), floor)
                 if code is not None:
                     row['code'] = code
+                    ph = phase([h for h in intv if h[2] >= floor - 1e-9])
+                    if ph is not None and code in WET_CODES:
+                        row['phase'] = ph
         except Exception:                                             # noqa: BLE001
             pass
         out.append(row)
@@ -219,17 +224,39 @@ _AS_SNOW = {51: 71, 53: 71, 55: 73, 56: 71, 57: 73, 61: 71, 63: 73, 65: 75, 66: 
             80: 85, 81: 86, 82: 86}
 
 
-def snow_leads(hours):
-    """ True when snow's water is most of these hours' precipitation, False
-    when rain's is, None when it cannot tell (no amount, or a forecast
-    without the rain/showers split, which keeps the code-only rules). """
+# A day is snow or rain when that phase carries at least this share of its
+# water, and a mix between. Sun 20 Dec 2026: 0.74 in of snow's water to 0.41 in
+# of rain (64 %) at 32-36 F read "Snow all day" while the NWS said "rain and
+# snow, little or no accumulation".
+PHASE_CLEAR = 0.75
+
+
+def snow_share(hours):
+    """ Snow's share of these hours' water, 0..1, or None when it cannot tell
+    (no amount, or a forecast without the rain/showers split). """
     if not hours or any(len(h) < 9 or h[2] is None or h[8] is None for h in hours):
         return None
     total = sum(h[2] for h in hours)
     if total <= 0:
         return None
     liquid = sum(min(h[8], h[2]) for h in hours)
-    return total - liquid > liquid
+    return (total - liquid) / total
+
+
+def snow_leads(hours):
+    """ True when snow's water is most of these hours' precipitation, False
+    when rain's is, None when it cannot tell. """
+    share = snow_share(hours)
+    return None if share is None else share > 0.5
+
+
+def phase(hours):
+    """ 'snow', 'rain' or 'mix' for these (wet) hours, by snow's share of
+    their water; None when it cannot tell. """
+    share = snow_share(hours)
+    if share is None:
+        return None
+    return 'snow' if share >= PHASE_CLEAR else 'rain' if share <= 1 - PHASE_CLEAR else 'mix'
 
 
 WET_CODES = frozenset(range(51, 68)) | frozenset(range(71, 78)) | frozenset((80, 81, 82, 85, 86))
@@ -271,6 +298,11 @@ def day_code(intv, sun, floor):
         # 'heavy snow' hour and the band drew a snow day, while the same hours
         # held 0.99 in of rain to 0.24 in of snow's water, and ECMWF, GEM,
         # ICON and the NWS all said rain.
+        # Ice outranks the phase: freezing rain or drizzle with a measurable
+        # amount is the day's hazard however little of the day it is.
+        ice = [c for c in found if c in FREEZING_CODES]
+        if ice:
+            return max(ice)
         snowy = snow_leads([h for h, w in zip(intv, wet) if w])
         if snowy is None:
             return max(found)
@@ -364,16 +396,21 @@ def _spells(wet):
     return [tuple(s) for s in out]
 
 
-def _noun(codes, row_code, snowy=None):
-    """ snowy: snow_leads over the wet hours; None falls back to the codes. """
-    if snowy is True:
-        return 'snow'
-    if snowy is None and (any(c is not None and int(c) in SNOW_CODES for c in codes)
-                          or (row_code in SNOW_CODES and not codes)):
-        return 'snow'
-    if any(c is not None and int(c) in FREEZING_CODES for c in codes):
-        return 'freezing rain'
-    return 'rain'
+def _noun(codes, row_code, ph=None):
+    """ What falls, in words. ph: phase() over the wet hours ('snow', 'rain',
+    'mix'); None falls back to the codes. Freezing rain is always named: it
+    is the hazard. """
+    ice = any(c is not None and int(c) in FREEZING_CODES for c in codes)
+    if ph is None:
+        if any(c is not None and int(c) in SNOW_CODES for c in codes) or (row_code in SNOW_CODES and not codes):
+            ph = 'snow'
+        else:
+            ph = 'rain'
+    if ph == 'rain':
+        return 'freezing rain' if ice else 'rain'
+    if ice:
+        return 'snow and freezing rain'
+    return 'snow' if ph == 'snow' else 'rain and snow'
 
 
 # ---------------------------------------------------------------- what the station saw
@@ -557,8 +594,13 @@ def story(row, hours, sun, tz, style, units, now=None, history=None):
     # an hourly figure can never contradict the day's high or low)
     draw_inst = [[h[0], None if h[1] is None else round(clamp_t(h[1]), 1),
                   wind_from_kmh(h[4], wcfg), h[6]] for h in inst]
+    def snow_water(h):
+        if len(h) < 9 or h[2] is None or h[8] is None:
+            return None
+        return round(max(0.0, h[2] - min(h[8], h[2])), PRECIP_DECIMALS[pu] + 1)
     draw_intv = [[h[0], round(h[2], PRECIP_DECIMALS[pu] + 1), None if h[3] is None else int(round(h[3])),
-                  wind_from_kmh(h[5], wcfg)] for h in intv]
+                  wind_from_kmh(h[5], wcfg), snow_water(h),
+                  1 if h[7] is not None and int(h[7]) in FREEZING_CODES else 0] for h in intv]
 
     # The window the words speak for: the whole day, or what is left of today
     live_inst = [h for h in inst if not today or h[0] >= now - 3600]
@@ -568,7 +610,9 @@ def story(row, hours, sun, tz, style, units, now=None, history=None):
     wet = [h[0] for h in live_intv if (h[2] or 0) >= floor - 1e-9]
     codes = [h[7] for h in live_inst + live_intv if h[7] is not None]
     wet_codes = [h[7] for h in live_intv if h[0] in wet and h[7] is not None]
-    noun = _noun(wet_codes or codes, row.get('code'), snow_leads([h for h in live_intv if h[0] in wet]))
+    wet_hours = [h for h in live_intv if h[0] in wet]
+    ph = phase(wet_hours)
+    noun = _noun(wet_codes or codes, row.get('code'), ph)
     total = sum(h[2] or 0 for h in live_intv)
     spells = _spells(wet)
     window_hours = max(1, round((last - first) / 3600))
@@ -602,7 +646,8 @@ def story(row, hours, sun, tz, style, units, now=None, history=None):
         precip = noun.capitalize() + rest
     elif len(spells) == 1 and spells[0][1] - spells[0][0] <= 2 * 3600:
         s = spells[0]
-        shower = 'snow shower' if noun == 'snow' else 'shower' if noun == 'rain' else noun
+        shower = ('snow shower' if noun == 'snow' else 'shower' if noun == 'rain'
+                  else 'shower of rain and snow' if noun == 'rain and snow' else noun)
         precip = f'A brief {shower} between {span_label(s[0], s[1], tz, style, " and ")}'
     elif len(spells) == 1:
         s = spells[0]
@@ -659,6 +704,21 @@ def story(row, hours, sun, tz, style, units, now=None, history=None):
             rain_note += f' · {bracket["amount"]} {pu} between {span_label(bracket["t0"], bracket["t1"], tz, style, " and ")}'
         elif len(spells) == 1 and wet and len(wet) < 0.75 * window_hours:
             rain_note += f' · {span_label(spells[0][0], spells[0][1], tz, style)}'
+    # snow: how deep it falls, and how much of the day's water it is. Snowfall
+    # is what lands, not what stays: at 33-36 F much of it melts.
+    snow = None
+    if ph in ('snow', 'mix') and all(len(h) > 9 and h[9] is not None for h in wet_hours):
+        su = 'in' if pu == 'in' else 'cm'
+        depth = sum(h[9] for h in wet_hours)
+        water = sum(snow_water(h) or 0 for h in wet_hours)
+        if depth > 0 and water >= floor - 1e-9:
+            small = 1 if su == 'in' else 2
+            snow = {'depth': f'{depth:.1f}' if depth < small else str(int(round(depth))), 'unit': su,
+                    'water': fmt_amount(water, pu), 'rain': fmt_amount(max(0.0, total - water), pu)}
+    # freezing rain: how much of the water lands as ice (the hours coded freezing)
+    ice_water = sum(min(h[8], h[2]) if len(h) > 8 and h[8] is not None else h[2]
+                    for h in wet_hours if h[7] is not None and int(h[7]) in FREEZING_CODES)
+    ice = fmt_amount(ice_water, pu) if ice_water >= floor - 1e-9 else None
     if peak is None:
         wind_note = ''
     elif gust_kmh < CALM_GUST_KMH:
@@ -701,12 +761,15 @@ def story(row, hours, sun, tz, style, units, now=None, history=None):
         'nowTs': int(now) if today else None,
         'obs': obs,                 # today only: what the station recorded (observed()); null without a record
         'inst': draw_inst,          # [epoch, temp, wind, dirDeg]: values AT the stamp
-        'intv': draw_intv,          # [endEpoch, precip, pp, gust]: the hour ENDING at the stamp
+        'intv': draw_intv,          # [endEpoch, precip, pp, gust, snowWater, freezing 0/1]: the hour ENDING at the stamp
+        'phase': ph,                # the wet hours: 'rain', 'snow', 'mix', or null (dry, or no split)
         'ticks': ticks, 'sun': sun_out,
         'scale': {'rain': RAIN_FULL[pu], 'wind': gust_full},
         'lede': lede,
         'facts': {
             'rain': {'note': rain_note, 'hourlyTotal': fmt_amount(total, pu)},
+            'snow': snow,           # {depth, unit, water, rain} on a snow or mixed day, else null
+            'ice': ice,             # the freezing rain's water ("0.30"), or null
             'wind': {'value': gust_v, 'unit': wlabel, 'note': wind_note},
             'temp': {'note': temp_note},
         },

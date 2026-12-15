@@ -54,7 +54,8 @@ the HTML shows an em-dash for null. Emitter converts from the app's
   // code comes from the same hours on evidence (almanac_day_detail.day_code):
   // a wet code only where its hour has a measurable amount in the rain unit,
   // a thunderstorm code where its hour or a neighbouring one does. A storm
-  // wins; otherwise rain or snow, whichever is most of the wet hours' water
+  // wins, then freezing rain or drizzle (the hazard, however brief);
+  // otherwise rain or snow, whichever is most of the wet hours' water
   // (Open-Meteo's rain + showers against the rest of precipitation), names
   // the day, and its most severe code is used (one 36 F "heavy snow" hour
   // in a day of rain made a snow day, live 2026-12-10); without that split
@@ -63,11 +64,16 @@ the HTML shows an em-dash for null. Emitter converts from the app's
   // stamps 00:00..23:00 whatever the amount, so a trace of drizzle stamped
   // 00:00 (the previous evening) named a dry day "Rain" (live, 2026-12-02).
   // The band glyph, the plate header and conditionsNote follow this code.
+  // phase (wet days with Open-Meteo's split only): "snow" when snow is at least
+  // 75% of the wet hours' water, "rain" at 25% or less, "mix" between (Sun 20
+  // Dec 2026: 64% snow at 32-36 F read "Snow all day"; the NWS said rain and
+  // snow). The band and plate draw a mix as rain-and-snow; code keeps the
+  // leading phase's code for older readers. Absent when unknown or dry.
   // qpf is the day's expected precipitation in rainUnit (Open-Meteo is asked
   // for inch when the station is configured in inches, mm otherwise); null
   // when unknown. The band prints it after the chance and hides it below
   // what the unit can show (0.01 in / 0.1 mm). gust is km/h, a fixed unit.
-  "fcDaily": [{"day": "SAT", "date": "2026-08-29", "today": true, "hi": 64, "lo": 54, "code": 95, "pp": 95, "qpf": 0.34, "gust": 38}],
+  "fcDaily": [{"day": "SAT", "date": "2026-08-29", "today": true, "hi": 64, "lo": 54, "code": 95, "pp": 95, "qpf": 0.34, "gust": 38, "phase": "rain"}],
   // Hourly forecast temperature (Open-Meteo, the SAME fetch as fcDaily), from
   // the current station-local hour through the end of tomorrow — 48 points at
   // most. Each point is [epoch SECONDS, temp]; the temp is in tempUnit (the
@@ -230,12 +236,16 @@ are 23 or 25 hours.
       "date": "2026-11-30", "hourly": true, "today": false, "nowTs": null,  // nowTs: build time, today only
       "start": 1764489600, "end": 1764576000,    // station-local midnight to midnight (23/24/25 h)
       "inst": [[1764489600, 46.0, 9, 160], ...], // [epoch, temp, sustained wind, dir deg] AT the stamp
-      "intv": [[1764493200, 0.01, 55, 15], ...], // [end epoch, precip, chance %, gust] for the hour ENDING at it
+      "intv": [[1764493200, 0.01, 55, 15, 0.0, 0], ...], // [end epoch, precip, chance %, gust, snow's water, freezing 1/0] for the hour ENDING at it
+      "phase": "rain",                           // the wet hours: "rain" | "snow" | "mix", null when dry or unsplit
       "ticks": [[1764489600, "midnight"], [1764500400, "3 AM"], ...],   // wall-clock 0,3,..,21 and the end
       "sun": { "rise": 1764517140, "set": 1764548340, "riseLabel": "7:39 AM", "setLabel": "4:19 PM" },
       "scale": { "rain": 0.10, "wind": 40 },     // lane full scale per hour (fixed per unit; wind grows on a stormier day)
       "lede": "Rain all day, heaviest from noon to 4 PM. Windy, gusts to 38 mph in the afternoon.",
       "facts": { "rain": { "note": "94% chance · 0.24 in between noon and 4 PM", "hourlyTotal": "0.60" },
+                 // snow or mix days only, else null: snowfall depth (in, or cm with mm
+                 // rain), and the wet hours' water split into snow's and rain's
+                 "snow": { "depth": "5", "unit": "in", "water": "0.74", "rain": "0.41" },
                  "wind": { "value": 38, "unit": "mph", "note": "from the SW, strongest 4 to 5 PM" },
                  "temp": { "note": "high around 1 PM, little change all day" } },
       "marks": { "rain": { "t0": ..., "t1": ..., "amount": "0.24", "when": "noon to 4 PM", "label": "0.24 in, noon to 4 PM" },

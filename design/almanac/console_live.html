@@ -39,6 +39,8 @@
     --dot:        rgba(38, 34, 24, 0.38);
     --accent:     #AE3A27;   /* vermilion */
     --water:      #3A5E77;   /* prussian  */
+    --snow:       #A9C2D6;   /* pale ice blue: snow's bars (1.6:1 on the plate, so outlined in --water) */
+    --ice:        #9C6AAE;   /* plum: freezing rain, 3.7:1 on the plate, 1.7:1 lighter than --water */
     --brass:      #8F702A;   /* brass     */
     --verdigris:  #4C7263;   /* verdigris */
     --accent-tint:    rgba(174, 58, 39, 0.10);
@@ -79,6 +81,8 @@
     --dot:        rgba(248, 244, 234, 0.55);
     --accent:     #E07B55;
     --water:      #7EA6BF;
+    --snow:       #D3E3EE;
+    --ice:        #9466AA;   /* 4.0:1 on the plate, 1.7:1 darker than --water */
     --brass:      #C6A44E;
     --verdigris:  #7FAE99;
     --accent-tint:    rgba(224, 123, 85, 0.13);
@@ -116,6 +120,8 @@
       --dot:        rgba(248, 244, 234, 0.55);
       --accent:     #E07B55;
       --water:      #7EA6BF;
+      --snow:       #D3E3EE;
+      --ice:        #9466AA;
       --brass:      #C6A44E;
       --verdigris:  #7FAE99;
       --accent-tint:    rgba(224, 123, 85, 0.13);
@@ -1081,6 +1087,7 @@
   .ol-glyph.sun    { stroke: var(--brass);    opacity: 0.9; }
   .ol-glyph.cloud  { stroke: var(--ink-soft); opacity: 0.9; }
   .ol-glyph.storm  { stroke: none; fill: var(--brass); }
+  .ol-glyph.ice    { stroke: var(--ice); }
 
   /* ———— Day detail · tap a day in the outlook band ————
      A plate over the dimmed console: the day's story in a sentence, three
@@ -1136,7 +1143,7 @@
   .dd-fig { display: flex; align-items: baseline; gap: 7px; margin-top: 3px; white-space: nowrap; }
   .dd-fig b { font-size: 50px; font-weight: 800; line-height: 0.92; letter-spacing: -0.01em; }
   .dd-fig .u { font-family: var(--sans); font-size: 16px; font-weight: 700; color: var(--dd-soft); }
-  .dd-fig.rain b { color: var(--water); }
+  .dd-fig.rain b, .dd-fig.snow b { color: var(--water); }
   .dd-fig.wind b { color: var(--verdigris); }
   .dd-note { font-family: var(--sans); font-size: 15px; line-height: 1.3; color: var(--dd-soft); margin-top: 5px; }
   .dd-note b { color: var(--ink); font-weight: 700; }
@@ -1190,6 +1197,10 @@
   .dd-lr    { fill: var(--water); font-family: var(--sans); font-size: 14px; font-weight: 700; }
   .dd-lt    { fill: var(--accent); font-family: var(--sans); font-size: 14px; font-weight: 700; }
   .dd-bar   { fill: var(--water); }
+  /* snow: pale ice blue, outlined so it holds on the light plate; freezing
+     rain: plum, the hazard, lighter or darker than rain as well as another hue */
+  .dd-bar.dd-snow { fill: var(--snow); stroke: var(--water); stroke-width: 1; }
+  .dd-bar.dd-ice  { fill: var(--ice); }
   .dd-brk   { fill: none; stroke: var(--water); stroke-width: 1.5; }
   .dd-now   { stroke: var(--accent); stroke-width: 2; }
   .dd-dry   { fill: var(--dd-soft); font-family: var(--sans); font-size: 14.5px; }
@@ -2637,7 +2648,7 @@
     if (note && data.conditionsNote) {
       var fr = Array.isArray(data.fcDaily) ? data.fcDaily : [];
       var tm = (fr.length > 1 && fr[0].today) ? fr[1] : null;
-      var g = tm ? _olIcon(_olKind(tm.code, tm.gust)).trim() : "";
+      var g = tm ? _olIcon(_olKind(tm.code, tm.gust, tm.phase)).trim() : "";
       note.innerHTML = g + "<span>" + escapeHtml(data.conditionsNote) + "</span>";
     }
 
@@ -2869,27 +2880,42 @@
          Centred (10, 6.1) at r 2.9 in the same 14-wide box it stops at 9.8,
          and clears the curl by 1.70 instead of 1.15. */
       windsnow: '<svg class="ol-glyph" width="20" height="14" viewBox="0 0 14 10"><path class="ol-glyph cloud" d="M0.7 1.9 h4.6 a1.4 1.4 0 1 0 -1.4 -1.4"/><path d="M10 3.2v5.8 M7.5 4.6l5 2.9 M12.5 4.6l-5 2.9"/></svg>',
-      wind:   '<svg class="ol-glyph cloud" width="18" height="15" viewBox="0 0 13 11"><path d="M1 4 h7 a1.9 1.9 0 1 0 -1.9 -1.9 M1 7 h9.4 a1.9 1.9 0 1 1 -1.9 1.9"/></svg>'
+      wind:   '<svg class="ol-glyph cloud" width="18" height="15" viewBox="0 0 13 11"><path d="M1 4 h7 a1.9 1.9 0 1 0 -1.9 -1.9 M1 7 h9.4 a1.9 1.9 0 1 1 -1.9 1.9"/></svg>',
+      /* rain and snow: one drop beside a small flake, 2.9 apart at their
+         nearest; windmix adds the curl at windrain's own spacing */
+      mix:    '<svg class="ol-glyph" width="14" height="14" viewBox="0 0 10 10"><path d="M3.4 1.2 1.6 6.2 M7 3.8v4.8 M4.92 5l4.16 2.4 M9.08 5l-4.16 2.4"/></svg>',
+      windmix: '<svg class="ol-glyph" width="20" height="14" viewBox="0 0 14 10"><path class="ol-glyph cloud" d="M0.7 1.9 h4.6 a1.4 1.4 0 1 0 -1.4 -1.4"/><path d="M7.8 3.4 6.1 7.6 M11.6 3.7v4.2 M9.78 4.75l3.64 2.1 M13.42 4.75l-3.64 2.1"/></svg>',
+      /* freezing rain: the drops land on a ground line (glaze) */
+      freezing: '<svg class="ol-glyph ice" width="13" height="14" viewBox="0 0 9 10"><path d="M3.2 1.2 2 4.8 M6.6 1.2 5.4 4.8 M1 8.2h7"/></svg>',
+      /* freezing fog: the fog lines, the top two cut short for a small flake (rime) */
+      freezingfog: '<svg class="ol-glyph" width="16" height="13" viewBox="0 0 12 10"><path class="ol-glyph cloud" d="M1.5 2.5h4.1 M1.5 5h4.1 M1.5 7.5h9"/><path d="M9.6 1.7v3.8 M7.95 2.65l3.3 1.9 M11.25 2.65l-3.3 1.9"/></svg>'
     };
     return G[kind] ? " " + G[kind] : "";
   }
-  function _olKind(code, gust) {
+  /* phase: the row's own 'rain' / 'snow' / 'mix' (by what most of its water
+     falls as, almanac_day_detail.phase); a mix of the two is its own kind */
+  function _olKind(code, gust, phase) {
     var kind;
     if (code == null) kind = null;
     else if (code >= 95) kind = "storm";
+    else if (code === 56 || code === 57 || code === 66 || code === 67) kind = "freezing";
     else if ((code >= 71 && code <= 77) || code === 85 || code === 86) kind = "snow";
     else if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) kind = "rain";
-    else if (code === 45 || code === 48) kind = "fog";
+    else if (code === 48) kind = "freezingfog";
+    else if (code === 45) kind = "fog";
     else if (code === 3) kind = "cloud";
     else if (code === 2) kind = "partly";
     else kind = "sun";                 /* 0, 1 — clear / mainly clear */
+    if (phase === "mix" && (kind === "rain" || kind === "snow")) kind = "mix";
     /* strong gusts (>=45 km/h ~ 28 mph) make the day a wind story. Wet days
        keep their water: the glyph becomes wind-DRIVEN rain / blowing snow.
-       Only the storm bolt outranks wind — thunder already implies it. */
+       The storm bolt and ice outrank wind: thunder implies it, and freezing
+       rain or fog is the hazard worth the glyph. */
     if (isNum(gust) && gust >= 45) {
       if (kind === "rain") return "windrain";
       if (kind === "snow") return "windsnow";
-      if (kind !== "storm") return "wind";
+      if (kind === "mix") return "windmix";
+      if (kind !== "storm" && kind !== "freezing" && kind !== "freezingfog") return "wind";
     }
     return kind;
   }
@@ -2937,7 +2963,7 @@
                        + (today ? "Today" : dp ? dp.weekday : d.day) + ", high " + d.hi + "\u00B0, low " + d.lo + '\u00B0: the day in detail"' : "")
             + '>'
             +   '<div class="od-day">' + (today ? "TODAY" : d.day) + '</div>'
-            +   '<div class="od-hi">' + d.hi + '<span class="dg">\u00B0</span>' + _olIcon(_olKind(d.code, d.gust)) + '</div>'
+            +   '<div class="od-hi">' + d.hi + '<span class="dg">\u00B0</span>' + _olIcon(_olKind(d.code, d.gust, d.phase)) + '</div>'
             +   '<div class="od-bar"><span class="fill" style="left:' + L + '%;right:' + R + '%"></span>' + nowDot + '</div>'
             +   '<div class="od-lo">' + d.lo + '\u00B0' + pp + qpf + '</div>'
             + '</div>';
@@ -2975,7 +3001,9 @@
   var DD_MS = 20000, DD_TICK_MS = 200, DD_GUARD_MS = 350, DD_OLD_SEC = 6 * 3600, DD_RETRY_MS = 30000;
   var DD_WINDY_KMH = 45;          /* the band's own wind-story threshold (_olKind) */
   var DD_WORD = { sun: "Clear", partly: "Partly cloudy", cloud: "Cloudy", fog: "Fog", rain: "Rain", snow: "Snow",
-                  storm: "Thunderstorms", windrain: "Rain", windsnow: "Snow", wind: "Windy" };
+                  storm: "Thunderstorms", windrain: "Rain", windsnow: "Snow", wind: "Windy",
+                  mix: "Rain and snow", windmix: "Rain and snow", freezing: "Freezing rain",
+                  freezingfog: "Freezing fog" };
   var DD_DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
   var DD_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
                    "October", "November", "December"];
@@ -3007,8 +3035,8 @@
 
   /* without hourly data: one plain sentence from the band's own row */
   function ddFallbackLede(row, data) {
-    var kind = _olKind(row.code, row.gust), s = DD_WORD[kind] || "Forecast";
-    var inches = ddInches(data), wet = /rain|snow|storm/.test(kind || "");
+    var kind = _olKind(row.code, row.gust, row.phase), s = DD_WORD[kind] || "Forecast";
+    var inches = ddInches(data), wet = /rain|snow|storm|mix|^freezing$/.test(kind || "");
     if (wet && isNum(row.qpf) && row.qpf >= (inches ? 0.005 : 0.05))
       s += ", about " + ddAmount(row.qpf, inches) + (inches ? " in" : " mm");
     var label = ddWindLabel(data.windUnit), g = ddWindFromKmh(row.gust, data.windUnit);
@@ -3016,9 +3044,9 @@
     return s + ".";
   }
   function ddCondHTML(row) {
-    var kind = _olKind(row.code, row.gust);
+    var kind = _olKind(row.code, row.gust, row.phase);
     if (!kind) return "";
-    var word = DD_WORD[kind] + (/^wind(rain|snow)$/.test(kind) ? ", windy" : "");
+    var word = DD_WORD[kind] + (/^wind(rain|snow|mix)$/.test(kind) ? ", windy" : "");
     return _olIcon(kind) + "<span>" + word + "</span>";
   }
   function ddDateParts(iso) {          /* the station's calendar date, never the viewer's clock */
@@ -3137,7 +3165,7 @@
         s += g + '</g><text class="dd-sunl" x="' + f(x + 11 * m[2]) + '" y="14" text-anchor="' + (m[2] > 0 ? "start" : "end") + '">' + ddEsc(m[1]) + '</text>';
       });
     }
-    s += '<text class="dd-lane" x="0" y="' + (wTop + 16) + '">WIND</text><text class="dd-lane" x="0" y="' + (rTop + 16) + '">RAIN</text>';
+    s += '<text class="dd-lane" x="0" y="' + (wTop + 16) + '">WIND</text><text class="dd-lane" x="0" y="' + (rTop + 16) + '">' + (day.phase === "snow" ? "SNOW" : day.phase === "mix" ? "MIX" : "RAIN") + '</text>';
     s += '<line class="dd-sep" x1="' + x0 + '" x2="' + x1 + '" y1="' + (wBot + gap / 2) + '" y2="' + (wBot + gap / 2) + '"/>';
 
     /* wind: sustained (instants) as a shaded area, gusts (the hour BEFORE
@@ -3207,7 +3235,11 @@
       if (!isNum(p[1]) || p[1] <= 0 || p[0] <= from) return;
       wet = true;
       var a = X(Math.max(p[0] - 3600, from)) + 2, b = X(p[0]) - 2, hh = Math.max(2, clamp(p[1] / rmax, 0, 1) * laneH);
-      s += '<rect class="dd-bar' + fc + '" x="' + f(a) + '" y="' + f(rBot - hh) + '" width="' + f(Math.max(1, b - a)) + '" height="' + f(hh) + '"/>';
+      /* snow is drawn pale above the rain that falls with it (plum when that
+         rain freezes): the bar's height is still the hour's whole water */
+      var sh = isNum(p[4]) && p[4] > 0 ? hh * clamp(p[4] / p[1], 0, 1) : 0, rh = hh - sh, w = Math.max(1, b - a);
+      if (rh > 0.5) s += '<rect class="dd-bar' + (p[5] ? " dd-ice" : "") + fc + '" x="' + f(a) + '" y="' + f(rBot - rh) + '" width="' + f(w) + '" height="' + f(rh) + '"/>';
+      if (sh > 0.5) s += '<rect class="dd-bar dd-snow' + fc + '" x="' + f(a + 0.5) + '" y="' + f(rBot - hh + 0.5) + '" width="' + f(Math.max(0.5, w - 1)) + '" height="' + f(Math.max(0.5, sh - 1)) + '"/>';
     });
     var recWet = false;
     if (obs) obs.intv.forEach(function (p) {
@@ -3323,6 +3355,20 @@
       rainN = day ? day.facts.rain.note
         : (isNum(row.pp) ? row.pp + "% chance" : "") + (loading ? "" : (isNum(row.pp) ? " · " : "") + "timing not known yet");
     }
+    /* snow (forecast days): the figure never mixes snow depth with water.
+       A snow day leads with its snowfall, a mixed day with its water. */
+    var rainK = "Rain", rainCls = "rain", sn = !today && day && day.facts.snow;
+    var pu = inches ? "in" : "mm";
+    var ice = !today && day && day.facts.ice ? day.facts.ice + " " + pu + " freezing rain" : "";
+    if (sn && day.phase === "snow") {
+      rainK = "Snow"; rainCls = "snow"; rainV = sn.depth; rainU = sn.unit + " snowfall";
+      rainN = "from " + sn.water + " " + (inches ? "in" : "mm") + " of water" + (ice ? " · " + ice : isNum(row.pp) ? " · " + row.pp + "% chance" : "");
+    } else if (sn) {
+      rainK = "Rain &amp; snow"; rainU = (inches ? "in" : "mm") + " of water";
+      rainN = (ice ? ice + " · " : sn.rain + " " + pu + " as rain · ") + "up to " + sn.depth + " " + sn.unit + " of snow";
+    } else if (ice) {
+      rainN = ice + (isNum(row.pp) ? " · " + row.pp + "% chance" : "");
+    }
     var windV, windN, windSoFar = false, rec = today && day && day.obs ? day.obs : null;
     if (rec && isNum(data.windMax)) {
       /* the main screen's own max gust; its time from the record only while
@@ -3339,7 +3385,7 @@
 
     var alerts = ddDayAlerts(data, dd.date);
     var html = '<p class="dd-lede">' + ddEsc(lede) + '</p><div class="dd-facts">' +
-      ddFact("Rain", "rain", rainV, rainU, rainN) +
+      ddFact(rainK, rainCls, rainV, rainU, rainN) +
       ddFact("Wind", "wind", windV, (windLabel === "bft" ? "Beaufort" : windLabel) + (windSoFar ? " gusts so far" : " gusts"), windN) +
       ddFact("Temperature", "", row.hi + "°", "/ " + row.lo + "°", ddTempNote(row, day, data)) + '</div>' +
       ddAlertsHTML(alerts, data);

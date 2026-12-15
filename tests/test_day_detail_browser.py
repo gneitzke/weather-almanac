@@ -487,3 +487,74 @@ def test_todays_plate_follows_its_record_without_a_loading_frame(browser):  # no
         assert not errors
     finally:
         ctx.close()
+
+
+def _wintry(feed, d, liquid):
+    """ Day d of the feed (0 = today) becomes 0.06 in an hour of code-73
+    precipitation, `liquid` of it rain, with Open-Meteo's rain/showers/
+    snowfall split; the rows and the file are rebuilt from it. """
+    h = feed.om['hourly']
+    n = len(h['precipitation'])
+    h.setdefault('rain', list(h['precipitation']))
+    h.setdefault('showers', [0.0] * n)
+    h.setdefault('snowfall', [0.0] * n)
+    for k in range(d * 24 + 1, d * 24 + 25):
+        h['weather_code'][k], h['precipitation'][k], h['rain'][k] = 73, 0.06, liquid
+        h['snowfall'][k] = round((0.06 - liquid) * 7, 3)
+    feed.rows = wk.band_rows(feed.om, feed.today, (36, 48), tz=feed.tz)
+    feed.doc = dd.build(feed.rows, dd.parse(feed.om, feed.tz), feed.tz, '12 hr', UNITS, time.time(), feed.fetched)
+    feed.doc['rev'] = feed.rev
+
+
+@pytest.mark.parametrize('liquid, key, unit, lane', [
+    (0.0, 'Snow', 'in snowfall', 'SNOW'),            # all snow: the figure is its depth, never its water
+    (0.03, 'Rain & snow', 'in of water', 'MIX'),     # half and half: the water, with the snow beside it
+])
+def test_a_wintry_day_names_its_figure_and_draws_snow_pale(browser, liquid, key, unit, lane):  # noqa: F811
+    feed = Feed()
+    _wintry(feed, 2, liquid)
+    ctx, page, errors = _open(browser, feed)
+    try:
+        _tap_day(page, _date(feed, 2))
+        _until(page, 'document.querySelector("#dd-strip svg") !== null')
+        got = page.evaluate('''(() => ({
+          key: document.querySelector(".dd-facts .dd-k").textContent,
+          unit: document.querySelector(".dd-facts .dd-fig .u").textContent,
+          lanes: [...document.querySelectorAll("#dd-strip .dd-lane")].map(t => t.textContent),
+          hollow: document.querySelectorAll("#dd-strip .dd-snow").length,
+          solid: document.querySelectorAll("#dd-strip .dd-bar:not(.dd-snow)").length
+        }))()''')
+        assert got['key'] == key and got['unit'] == unit and lane in got['lanes']
+        assert got['hollow'] == 24                                    # every snowy hour drawn pale
+        assert got['solid'] == (0 if liquid == 0 else 24)             # the rain beneath it solid
+        assert errors == []
+    finally:
+        ctx.close()
+
+
+
+def test_freezing_rain_draws_plum_and_its_amount_is_named(browser):  # noqa: F811
+    feed = Feed()
+    h = feed.om['hourly']; n = len(h['precipitation'])
+    h.setdefault('rain', list(h['precipitation'])); h.setdefault('showers', [0.0] * n); h.setdefault('snowfall', [0.0] * n)
+    for hh in range(10, 16):                                         # six hours of freezing rain, 0.30 in
+        k = 2 * 24 + hh + 1
+        h['weather_code'][k], h['precipitation'][k], h['rain'][k] = 66, 0.05, 0.05
+    feed.rows = wk.band_rows(feed.om, feed.today, (36, 48), tz=feed.tz)
+    feed.doc = dd.build(feed.rows, dd.parse(feed.om, feed.tz), feed.tz, '12 hr', UNITS, time.time(), feed.fetched)
+    feed.doc['rev'] = feed.rev
+    ctx, page, errors = _open(browser, feed)
+    try:
+        _tap_day(page, _date(feed, 2))
+        _until(page, 'document.querySelector("#dd-strip svg") !== null')
+        got = page.evaluate('''(date) => ({
+          ice: document.querySelectorAll("#dd-strip .dd-ice").length,
+          note: document.querySelector(".dd-facts .dd-note").textContent,
+          word: document.querySelector(".dd-head").textContent,
+          glyph: !!document.querySelector('#ol-row .od[data-date="' + date + '"] .ol-glyph.ice')
+        })''', feed.rows[2]['date'])
+        assert got['ice'] == 6 and got['note'].startswith('0.30 in freezing rain')
+        assert 'Freezing rain' in got['word'] and got['glyph']
+        assert errors == []
+    finally:
+        ctx.close()
