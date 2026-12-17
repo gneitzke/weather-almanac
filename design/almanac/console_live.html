@@ -1201,6 +1201,9 @@
      rain: plum, the hazard, lighter or darker than rain as well as another hue */
   .dd-bar.dd-snow { fill: var(--snow); stroke: var(--water); stroke-width: 1; }
   .dd-bar.dd-ice  { fill: var(--ice); }
+  /* today's forecast fades its bars; ice keeps a full-strength edge so it
+     stays apart from the faded rain beside it */
+  .dd-bar.dd-ice.fc { opacity: 1; fill-opacity: 0.45; stroke: var(--ice); stroke-width: 1.5; }
   .dd-snowline    { stroke: var(--water); stroke-width: 1.1; }
   .dd-snowtex.fc  { opacity: 0.45; }
   .dd-brk   { fill: none; stroke: var(--water); stroke-width: 1.5; }
@@ -2931,7 +2934,7 @@
     band.classList.toggle("compact", alertUp);
     document.querySelector(".page").classList.toggle("alert-squeeze", alertUp);
     if (data.fcStale || !Array.isArray(days) || days.length < 3) { band.hidden = true; _olKey = null; return; }
-    var key = JSON.stringify(days) + "|" + (isNum(data.temp) ? Math.round(data.temp) : "");
+    var key = JSON.stringify(days) + "|" + (isNum(data.temp) ? Math.round(data.temp) : "") + "|" + ddInches(data);
     if (key === _olKey) { band.hidden = false; return; }
     _olKey = key;
     var lo = Infinity, hi = -Infinity;
@@ -2950,7 +2953,7 @@
          unit can print (0.01 in / 0.1 mm) there is nothing worth a column. */
       var qpf = "";
       if (isNum(d.qpf)) {
-        var inches = (data.rainUnit || "in") === "in";
+        var inches = ddInches(data);
         var floor = inches ? 0.005 : 0.05;
         if (d.qpf >= floor) {
           qpf = '<span class="qpf">' + d.qpf.toFixed(inches ? 2 : 1)
@@ -3032,15 +3035,18 @@
   }
   function ddGustText(v, label) { return label === "bft" ? "force " + v : v + " " + label; }
   /* the band's rain unit: inches, or millimetres for any metric console */
-  function ddInches(data) { return (data.rainUnit || "in") === "in"; }
+  /* the forecast's own unit (fcRainUnit, from its fetch), not the setting */
+  function ddInches(data) { return (data.fcRainUnit || data.rainUnit || "in") === "in"; }
   function ddAmount(v, inches) { return v.toFixed(inches ? 2 : 1); }
 
   /* without hourly data: one plain sentence from the band's own row */
   function ddFallbackLede(row, data) {
     var kind = _olKind(row.code, row.gust, row.phase), s = DD_WORD[kind] || "Forecast";
     var inches = ddInches(data), wet = /rain|snow|storm|mix|^freezing$/.test(kind || "");
+    /* the band's amount is water; on a snowy day say so, or it reads as depth */
     if (wet && isNum(row.qpf) && row.qpf >= (inches ? 0.005 : 0.05))
-      s += ", about " + ddAmount(row.qpf, inches) + (inches ? " in" : " mm");
+      s += ", about " + ddAmount(row.qpf, inches) + (inches ? " in" : " mm") +
+           (/snow|mix/.test(kind || "") ? " of water" : "");
     var label = ddWindLabel(data.windUnit), g = ddWindFromKmh(row.gust, data.windUnit);
     if (isNum(g) && row.gust >= DD_WINDY_KMH) s += (kind === "wind" ? ", gusts to " : ", with gusts to ") + ddGustText(g, label);
     return s + ".";
@@ -3105,13 +3111,32 @@
   function ddValidDoc(doc, rev) {
     return !!doc && typeof doc === "object" && doc.version === 1 && doc.rev === rev && Array.isArray(doc.days);
   }
+  /* exactly `count` entries, each an array of at least n; with `first`,
+     the hourly epochs first, first + 1 h, ... (true epochs: a DST day is
+     23 or 25 of them); with `num`, that column a number of at least 0 */
+  function ddRows(a, n, count, num, first) {
+    if (!Array.isArray(a) || (count != null && a.length !== count)) return false;
+    for (var i = 0; i < a.length; i++) {
+      var r = a[i];
+      if (!Array.isArray(r) || r.length < n || !isNum(r[0])) return false;
+      if (first != null && r[0] !== first + i * 3600) return false;
+      if (num != null && !(isNum(r[num]) && r[num] >= 0)) return false;
+    }
+    return true;
+  }
   function ddDayOf(doc, date) {
     if (!doc) return null;
     for (var i = 0; i < doc.days.length; i++) {
       var d = doc.days[i];
       if (!d || d.date !== date) continue;
       if (d.hourly !== true || !isNum(d.start) || !isNum(d.end) || d.end <= d.start ||
-          !Array.isArray(d.inst) || !Array.isArray(d.intv) || !Array.isArray(d.ticks) || !d.facts || !d.marks) return null;
+          /* the whole day: an instant per hour 00:00..24:00, an interval per
+             hour, each interval's amount a number (23 or 25 on a DST day) */
+          !ddRows(d.inst, 4, Math.round((d.end - d.start) / 3600) + 1, null, d.start) ||
+          !ddRows(d.intv, 4, Math.round((d.end - d.start) / 3600), 1, d.start + 3600) ||
+          !ddRows(d.ticks, 2) || !d.ticks.length || !d.marks ||
+          !d.facts || !d.facts.rain || !d.facts.temp || !d.facts.wind ||
+          typeof d.facts.wind.unit !== "string" || typeof d.facts.wind.note !== "string") return null;
       return d;
     }
     return null;
@@ -3327,7 +3352,7 @@
     var nowTs = isNum(data.ts) ? data.ts : Date.now() / 1000;
     var today = !!row.today;
     var key = JSON.stringify([dd.date, row, day, !!doc, loading,
-      isNum(data.fcAgeSec) ? Math.floor(data.fcAgeSec / 3600) : null, data.rainUnit, data.windUnit,
+      isNum(data.fcAgeSec) ? Math.floor(data.fcAgeSec / 3600) : null, data.rainUnit, data.fcRainUnit, data.windUnit,
       today ? [data.rainToday, data.windMax, data.obsHigh, data.obsHighTime, data.obsLow, data.obsLowTime,
                Math.floor(nowTs / 300)] : null,      /* today's now-line moves in 5-minute steps */
       ddDayAlerts(data, dd.date), !!data.alertsStale, data.alertsAsOf, $("outlook").offsetTop]);
@@ -3338,7 +3363,7 @@
     if (!c) { ddClose(); return; }
     ddPlace();
     if (!force && c.key === dd.drawKey) return;      /* nothing the open day shows has changed */
-    dd.drawKey = c.key;
+    dd.drawKey = null;                               /* set again only once this day is fully drawn */
     var row = c.row, day = c.day, docOk = c.docOk, loading = c.loading, nowTs = c.nowTs;
     var today = !!row.today, parts = ddDateParts(row.date) || { weekday: row.day, label: "" };
     var inches = ddInches(data), windLabel = day ? day.facts.wind.unit : ddWindLabel(data.windUnit);
@@ -3367,12 +3392,26 @@
     var rainK = "Rain", rainCls = "rain", sn = !today && day && day.facts.snow;
     var pu = inches ? "in" : "mm";
     var ice = !today && day && day.facts.ice ? day.facts.ice + " " + pu + " freezing rain" : "";
-    if (sn && day.phase === "snow") {
+    var chance = isNum(row.pp) ? row.pp + "% chance" : "";
+    /* what falls: the hourly plate's phase, else the band row's, else its
+       glyph; so a day without hourly detail is not labelled Rain either */
+    var rowKind = _olKind(row.code, null, row.phase);
+    var ph = today ? null : (day && day.phase) || row.phase ||
+             (rowKind === "snow" ? "snow" : rowKind === "mix" ? "mix" : null);
+    if (ph === "snow" && sn && sn.depth) {
       rainK = "Snow"; rainCls = "snow"; rainV = sn.depth; rainU = sn.unit + " snowfall";
-      rainN = "from " + sn.water + " " + (inches ? "in" : "mm") + " of water" + (ice ? " · " + ice : isNum(row.pp) ? " · " + row.pp + "% chance" : "");
-    } else if (sn) {
-      rainK = "Rain &amp; snow"; rainU = (inches ? "in" : "mm") + " of water";
-      rainN = (ice ? ice + " · " : sn.rain + " " + pu + " as rain · ") + "up to " + sn.depth + " " + sn.unit + " of snow";
+      rainN = "from " + sn.water + " " + pu + " of water" + (ice ? " · " + ice : chance ? " · " + chance : "");
+    } else if (ph === "snow") {
+      /* no snowfall depth: the water, labelled as water, never "Rain" */
+      rainK = "Snow"; rainCls = "snow"; rainU = pu + " of water";
+      if (day) rainN = [ice, chance].filter(Boolean).join(" · ");
+    } else if (ph === "mix") {
+      rainK = "Rain &amp; snow"; rainU = pu + " of water";
+      var rainParts = [];         /* not `parts`: that is the date, used below */
+      if (sn) rainParts.push(sn.rain + " " + pu + " as rain");
+      if (ice) rainParts.push(ice);
+      if (sn && sn.depth) rainParts.push("up to " + sn.depth + " " + sn.unit + " of snow");
+      if (day) rainN = rainParts.length ? rainParts.join(" · ") : chance;
     } else if (ice) {
       rainN = ice + (isNum(row.pp) ? " · " + row.pp + "% chance" : "");
     }
@@ -3408,10 +3447,20 @@
     }
     var body = $("dd-body");
     body.innerHTML = html;
+    /* the key is kept only once this day is drawn, or deliberately not:
+       a strip too small to measure yet is drawn again on the next tick */
     if (day) {
       var strip = $("dd-strip"), W = strip.clientWidth, H = strip.clientHeight;
-      try { if (W > 200 && H > 110) strip.innerHTML = ddStrip(day, W, H, nowTs, { windMax: data.windMax }, alerts); }
-      catch (e) { strip.innerHTML = ""; }
+      if (W > 200 && H > 110) {
+        try { strip.innerHTML = ddStrip(day, W, H, nowTs, { windMax: data.windMax }, alerts); }
+        catch (e) {
+          strip.outerHTML = '<div class="dd-gone"><div class="big">The hour-by-hour forecast for this day could not be drawn.</div>' +
+            '<div class="dd-note">The figures above are the day’s totals.</div></div>';
+        }
+        dd.drawKey = c.key;
+      }
+    } else {
+      dd.drawKey = c.key;
     }
   }
   /* today: the high and low so far as the main screen shows them (obsHigh,

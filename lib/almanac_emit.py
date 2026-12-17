@@ -35,6 +35,7 @@ import os
 import re
 import threading
 import time
+from threading import Lock as _Lock   # bound here: tests replace the module's `threading`
 import pytz
 
 from lib import almanac_day_detail
@@ -60,6 +61,7 @@ AQI_CHECK_INTERVAL     = 600   # seconds (10 min) — refresh air quality; short
 ALERTS_CHECK_INTERVAL  = 900   # seconds (15 min) — NWS alerts change slowly; be gentle on api.weather.gov
 FORECAST_CHECK_INTERVAL = 3600 # seconds (1 h) — the daily outlook barely moves intra-hour
 FORECAST_RETRY_SEC      = 120  # seconds — boot retry cadence until the FIRST forecast succeeds
+FC_REFETCH_SEC          = 60   # seconds — after a units change, re-ask for the forecast at most this often
 CARRY_MAX_SEC = 6 * 3600   # a restarted engine republishes its last observations no older than this
 CARRY_WINDOW_SEC = 600     # ... and fills still-unfetched fields (forecast, AQI, Sager) from them this long after start
 CARRY_SKIP = frozenset(('radar', 'alerts', 'alertCount', 'alertsAgeSec', 'alertsAsOf', 'alertsStale', 'fcDetailRev', 'alertSpans',
@@ -278,7 +280,10 @@ _AqiResult = namedtuple('_AqiResult',
 _AQI_NONE = _AqiResult(None, None, None, None, (), None, None, None, None, None)
 
 # detail: the parsed hourly forecast behind the day-detail plate (almanac_day_detail.parse)
-_FcResult = namedtuple('_FcResult', 'daily hourly ts detail', defaults=(None,))
+# units: the (temperature, precipitation) units the forecast was fetched in,
+# ('F'|'C', 'in'|'mm'). Its numbers are in those units and nothing converts
+# them, so a snapshot whose units are not the console's is not shown.
+_FcResult = namedtuple('_FcResult', 'daily hourly ts detail units', defaults=(None, None))
 _FC_NONE  = _FcResult((), (), None)
 
 _AlertsResult = namedtuple('_AlertsResult', 'features alerts ts')
@@ -335,6 +340,10 @@ class AlmanacEmitter:
     # Class-level so the "no data yet" state needs no instance setup.
     _aqi_result    = _AQI_NONE      # air quality, Open-Meteo or WAQI by lat/lon
     _fc_result     = _FC_NONE       # 7-day outlook, Open-Meteo by lat/lon
+    _fc_lock       = _Lock()        # publishing vs. dropping _fc_result (_fc_units_checked)
+    _fc_refetch_for = None          # the units a dropped forecast is being refetched in
+    _fc_last_units  = None          # the units of the last forecast published (survives a drop)
+    _fc_refetch_at  = None          # when that refetch was last asked for
     _alerts_result = _ALERTS_NONE   # NWS alerts, api.weather.gov by lat/lon
     _ver_result    = _VER_NONE      # GitHub release check
 
@@ -483,11 +492,14 @@ class AlmanacEmitter:
             lon = _cfg(config, 'Station', 'Longitude')
             if not lat or not lon:
                 return
-            unit = 'fahrenheit' if (_cfg(config, 'Units', 'Temp') or 'c').lower() == 'f' else 'celsius'
-            # Ask for precipitation in the unit the console already displays,
-            # so the amount needs no conversion and cannot disagree with the
-            # rainfall panel's rainUnit.
-            precip_unit = 'inch' if (_cfg(config, 'Units', 'Precip') or 'mm').lower() == 'in' else 'mm'
+            # Ask in the units the console already displays, so the amounts
+            # need no conversion and cannot disagree with the readings. Each
+            # setting on its own: one unreadable setting takes the last
+            # forecast's unit for it, else the historical default (C, mm);
+            # it never drags the readable one along with it.
+            fetched_units = self._fc_units_each(config, self._fc_last_units)
+            unit = 'fahrenheit' if fetched_units[0] == 'F' else 'celsius'
+            precip_unit = 'inch' if fetched_units[1] == 'in' else 'mm'
             url = ('https://api.open-meteo.com/v1/forecast'
                    f'?latitude={lat}&longitude={lon}'
                    '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_gusts_10m_max,sunrise,sunset'
@@ -516,7 +528,12 @@ class AlmanacEmitter:
             # an hour off: see daily_from_hourly)
             days = almanac_day_detail.daily_from_hourly(days, detail, tz, 'in' if precip_unit == 'inch' else 'mm')
             if days:
-                self._fc_result = _FcResult(days, hours, time.time(), detail)
+                with self._fc_lock:
+                    self._fc_result = _FcResult(days, hours, time.time(), detail, fetched_units)
+                    self._fc_last_units = fetched_units
+                # A boot or units-change retry armed by an earlier failure is
+                # now redundant: this fetch is what it was waiting for.
+                self._runtime.cancel_retry('forecast')
         except Exception as error:                                        # noqa: BLE001
             Logger.warning(f'almanac_emit: forecast fetch failed - {error}')
         finally:
@@ -526,7 +543,8 @@ class AlmanacEmitter:
             # start works around). Until one fetch has succeeded, retry every
             # 2 minutes; after that the hourly cadence is plenty. One chain
             # only - _schedule_retry drops the request if one is already armed.
-            if self._fc_ts is None:
+            # (A units-change refetch has its own cadence: one retrier only.)
+            if self._fc_ts is None and self._fc_refetch_for is None:
                 self._runtime.schedule_retry('forecast', self._check_forecast, FORECAST_RETRY_SEC)
 
     @staticmethod
@@ -646,6 +664,10 @@ class AlmanacEmitter:
             code, gust = t.get('code'), t.get('gust')
             if code is not None and code >= 95:
                 return 'Thunderstorms tomorrow'
+            if code == 48:
+                # rime ices roads and windshields; it outranks wind here as its
+                # glyph does in the band (_olKind)
+                return 'Freezing fog tomorrow'
             windy = gust is not None and gust >= cls.WINDY_GUST_KMH
             if code in (56, 57, 66, 67):
                 return 'Freezing rain tomorrow'   # the one rain worth distinguishing: it's a hazard
@@ -657,8 +679,6 @@ class AlmanacEmitter:
                 return 'Wind-driven rain tomorrow' if windy else 'Rain tomorrow'
             if gust is not None and gust >= cls.WINDY_GUST_KMH:
                 return 'Windy tomorrow'
-            if code == 48:
-                return 'Freezing fog tomorrow'    # rime: it ices roads and windshields
             if code == 45:
                 return 'Fog tomorrow'
         except Exception:                                                 # noqa: BLE001
@@ -736,7 +756,7 @@ class AlmanacEmitter:
             if raw_mm is None:
                 return None
         mm = eff_mm if bridged else raw_mm
-        unit = (_cfg(config, 'Units', 'Precip') or 'mm').lower()
+        unit = str(_cfg(config, 'Units', 'Precip') or 'mm').strip().lower()
         per_mm = {'in': 1 / 25.4, 'cm': 0.1, 'mm': 1.0}.get(unit, 1.0)
         return round(mm * per_mm, 4)
 
@@ -1277,6 +1297,61 @@ class AlmanacEmitter:
                 self._warned = True
         self.radar.write_health(time.time())
 
+    @staticmethod
+    def _fc_units(config):
+        """ The (temperature, precipitation) units the forecast must be in:
+        ('F'|'C', 'in'|'mm'), a cm console sharing mm as the band does. One
+        parser for the fetch, the check and the plate, trimmed and case-blind
+        ('IN' is inches everywhere). None when the settings cannot be read or
+        name no known unit: that is not a change of units. """
+        t, p = _cfg(config, 'Units', 'Temp'), _cfg(config, 'Units', 'Precip')
+        if t is None or p is None:
+            return None
+        t, p = str(t).strip().lower(), str(p).strip().lower()
+        if t not in ('f', 'c') or p not in ('in', 'mm', 'cm'):
+            return None
+        return ('F' if t == 'f' else 'C', 'in' if p == 'in' else 'mm')
+
+    @staticmethod
+    def _fc_units_each(config, last=None):
+        """ (temperature, precipitation) for a fetch, each from its own
+        setting when it can be read, else from `last`, else C / mm. """
+        def one(option, known, canon, i, default):
+            v = _cfg(config, 'Units', option)
+            v = str(v).strip().lower() if v is not None else None
+            if v in known:
+                return canon(v)
+            return last[i] if last else default
+        return (one('Temp', ('f', 'c'), lambda v: v.upper(), 0, 'C'),
+                one('Precip', ('in', 'mm', 'cm'), lambda v: 'in' if v == 'in' else 'mm', 1, 'mm'))
+
+    def _fc_units_checked(self, config, now):
+        """ The forecast snapshot, or none when it was fetched in other units
+        than the console now shows (a units change in Settings): its numbers
+        would be relabelled, not converted (7 cm of snow read as 7 in). The
+        mismatched snapshot is dropped under the lock it is published under,
+        so a newer, correct one can never be dropped in its place, and a
+        replacement is asked for every FC_REFETCH_SEC until one in the right
+        units lands: a request refused because the previous fetch was still
+        finishing is asked again, not lost. Unreadable settings (None) change
+        nothing: the snapshot stays, in its own units. """
+        want = self._fc_units(config)
+        with self._fc_lock:
+            snap = self._fc_result
+            if want is not None and snap.ts is not None and snap.units is not None and snap.units != want:
+                Logger.info(f'almanac_emit: units changed {snap.units} -> {want}; refetching the forecast')
+                self._fc_result = snap = _FC_NONE
+                self._fc_refetch_for, self._fc_refetch_at = want, None
+        if self._fc_refetch_for is not None:
+            if want is not None:
+                self._fc_refetch_for = want           # the setting may have moved again
+            if snap.ts is not None and snap.units == self._fc_refetch_for:
+                self._fc_refetch_for = None           # landed
+            elif snap.ts is None and (self._fc_refetch_at is None or now - self._fc_refetch_at >= FC_REFETCH_SEC):
+                self._fc_refetch_at = now
+                self._check_forecast()
+        return snap
+
     def _fc_detail_sync(self, fc_snap, fc_rows, now, tz, style, config):
         """ Keep forecast.json in step with the band: rebuilt only when what it
         depends on changes (a new fetch, the station-local hour, the units or
@@ -1285,8 +1360,11 @@ class AlmanacEmitter:
         Never raises: a failure here must not cost the wx.json write. """
         if fc_snap.detail is None or fc_snap.ts is None or tz is None or not fc_rows:
             return None
-        units = {'temp': 'F' if (_cfg(config, 'Units', 'Temp') or 'c').lower() == 'f' else 'C',
-                 'precip': almanac_day_detail.precip_unit(_cfg(config, 'Units', 'Precip')),
+        # The plate speaks in the units the forecast's numbers are in (checked
+        # against the settings by _fc_units_checked); wind is converted from
+        # km/h, so it follows the setting.
+        fetched = fc_snap.units or self._fc_units(config) or ('C', 'mm')
+        units = {'temp': fetched[0], 'precip': fetched[1],
                  'wind': (_cfg(config, 'Units', 'Wind') or 'mph')}
         try:
             history = self._today_history(config, now)
@@ -1520,7 +1598,7 @@ class AlmanacEmitter:
         # One read of each provider snapshot per tick: every field below comes
         # from the same fetch, so the payload can never mix old and new.
         aqi_snap    = self._aqi_result
-        fc_snap     = self._fc_result
+        fc_snap     = self._fc_units_checked(config, now)
         alerts_snap = self._alerts_result
         radar_payload = self.radar.payload_snapshot(now, tz, style)
         ver_snap    = self._ver_result
@@ -1616,7 +1694,11 @@ class AlmanacEmitter:
             'rainYest':     _num(_idx(Obs.get('YesterdayRain'), 0)),
             'rainMonth':    _num(_idx(Obs.get('MonthRain'), 0)),
             'rainYear':     _num(_idx(Obs.get('YearRain'), 0)),
-            'rainUnit':     _text(_cfg(config, 'Units', 'Precip')),
+            # one spelling for the page ('IN ' is 'in'): it compares exactly
+            'rainUnit':     (_text(_cfg(config, 'Units', 'Precip')) or '').strip().lower() or None,
+            # the forecast's own precipitation unit ('in' | 'mm'): its amounts
+            # are in it whatever the setting reads right now
+            'fcRainUnit':   fc_snap.units[1] if fc_snap.units else None,
             'rainRate':     self._rain_rate_display(Obs, config, rain_eff_mm),
             'rainRateMm':   rain_eff_mm,    # mm/hr, max(raw minute, 10-min mean) - drives the gauge
             'rainRateInstMm': rain_raw_mm,  # the sensor's raw minute, for the record

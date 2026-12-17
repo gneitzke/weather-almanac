@@ -96,3 +96,20 @@ class ProviderRuntime:
             handle = self.schedule(_retry, timeout)
             if handle is not None:
                 self.retries[key] = handle
+
+    def cancel_retry(self, key):
+        """ Disarm a provider's pending retry, if any: a fetch that has since
+        succeeded makes it redundant. Its callback, should it already be
+        running, sees it is no longer the armed handle and does nothing. """
+        with self.lock:
+            handle = self.retries.pop(key, None)
+            if handle is not None:
+                try:
+                    self.events.remove(handle)     # no dead handles left in the registry
+                except ValueError:
+                    pass
+        if handle is not None:
+            try:
+                handle.cancel()
+            except Exception:  # noqa: BLE001
+                pass

@@ -106,11 +106,13 @@ rain and snowfall amounts: rain is solid blue, freezing rain is plum, and snow
 is pale and hatched, so the three read apart on a panel across the room and not
 by colour alone. A day is called snow when at least three quarters of its water
 falls as snow, rain when no more than a quarter does, and rain and snow in
-between; freezing rain is named whenever it is forecast. A snow day's big figure
-is the snowfall depth, with the water it melts to underneath. The day below
-starts as rain, turns to freezing rain at noon and to snow by evening.
+between. Freezing rain is always named, for the hours it falls: a day of rain
+with an icy afternoon says so rather than calling the whole day freezing rain.
+A snow day's big figure is the snowfall depth, with the water it melts to
+underneath. The day below starts as rain, turns to freezing rain from 10 AM to
+4 PM, then to snow.
 
-![An icy Thursday: rain overnight, freezing rain from 9 AM to 4 PM, then snow; 0.88 in of water, 0.30 in of it freezing rain, up to 4 in of snow](design/almanac/screenshots/day-detail-winter.png)
+![An icy Friday: rain in the early morning, freezing rain from 10 AM to 4 PM, then snow; 0.88 in of water, 0.30 in of it freezing rain, up to 4 in of snow](design/almanac/screenshots/day-detail-winter.png)
 
 The classic six-panel console (the upstream default), for comparison:
 

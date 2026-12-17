@@ -98,10 +98,22 @@ until a power-cycle. Two things guard against it:
    in); set `WIFI_PEER=<ip>` in `/etc/default/wifi-keepalive` only to probe a
    different always-on host.
 
-   No default route means the wifi itself is down, and that counts as a miss.
-   After three misses the keepalive runs `nmcli device connect` and keeps
-   retrying every minute until the link returns. The cooldown does not apply
-   here, because a link that is already down has nothing to bounce. This matters
+   Whether the wifi itself is down is asked of NetworkManager
+   (`nmcli -g GENERAL.STATE device show wlan0`), not guessed from the peer:
+   - **Down** (unavailable, disconnected, deactivating, failed): each check is a
+     miss; after three, `nmcli device connect` every minute until the link
+     returns. No cooldown and no disconnect: a down link has nothing to bounce.
+   - **Connecting**: left alone for `WIFI_ACTIVATION_GRACE` (180 s) from when the
+     activation was first seen, so we never restart NetworkManager's own DHCP.
+   - **Connected, peer silent**: after three misses, disconnect and connect, at
+     most once per `WIFI_RECOVERY_COOLDOWN` (900 s), including after a connect
+     that brought the link back while the peer stayed silent.
+   - **Connected, nothing to probe** (no default route, or the route lookup
+     failed), or **unmanaged**: no evidence of a fault, so not a miss.
+   - Without a readable `/proc/uptime` there is no cooldown to keep, so a
+     connected link is never bounced; a down link is still connected.
+
+   This matters
    because of how NetworkManager reacts when every access point rejects
    association for a minute or two, which the mesh does when it restarts: it
    files the timeouts as `no-secrets` and stops autoconnecting until someone

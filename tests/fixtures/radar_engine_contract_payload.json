@@ -183,6 +183,7 @@
     ],
     "fcLow": 45.0,
     "fcPrecipPct": 5.0,
+    "fcRainUnit": null,
     "fcStale": false,
     "fcWind": "9 mph S",
     "feelsDesc": null,

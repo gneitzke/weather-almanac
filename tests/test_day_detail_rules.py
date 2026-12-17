@@ -430,11 +430,18 @@ def test_metric_rain_judges_measurable_in_millimetres():
     assert rows[1]['code'] == 51
 
 
-def test_incomplete_codes_keep_the_daily_code():
-    om, _ = _coded({24: (51, 0.004)})
-    om['hourly']['weather_code'][30] = None
+def test_a_wet_hour_without_a_code_keeps_the_daily_code():
+    om, _ = _coded({24: (51, 0.004), 30: (61, 0.05)})
+    om['hourly']['weather_code'][30] = None                           # wet, and nothing says what fell
     rows = wk.band_rows(om, START.isoformat())
-    assert rows[1]['code'] == 51 and rows[0]['code'] == 3
+    assert rows[1]['code'] == om['daily']['weather_code'][1] == 61 and rows[0]['code'] == 3
+
+
+def test_a_dry_hour_without_a_code_is_no_evidence():
+    om, _ = _coded({24: (51, 0.004)})
+    om['hourly']['weather_code'][30] = None                           # dry: says nothing either way
+    rows = wk.band_rows(om, START.isoformat())
+    assert rows[1]['code'] == 3 and rows[0]['code'] == 3
 
 
 def test_the_plate_and_the_band_agree_on_a_trace_day():
@@ -517,7 +524,7 @@ def test_a_day_of_both_is_a_mix_and_says_so():
     assert all(p[4] is not None for p in day['intv'])                 # each hour carries its snow's water
 
 
-def test_a_day_that_is_three_quarters_snow_is_snow():
+def test_a_day_that_is_five_sixths_snow_is_snow():
     om, rows = _split({k: (73, 0.06, 0.01) for k in range(25, 43)})
     assert rows[1]['phase'] == 'snow' and rows[1]['code'] == 73
     day = _plate(om, rows)
@@ -535,7 +542,7 @@ def test_freezing_rain_outranks_heavier_rain_and_snow():
     assert rows[1]['code'] == 56                                      # freezing drizzle beats light rain
     om, rows = _split({k: (73, 0.06, 0.0) for k in range(25, 40)} | {40: (66, 0.03, 0.03)})
     assert rows[1]['code'] == 66
-    assert _plate(om, rows)['lede'].startswith('Snow and freezing rain')
+    assert _plate(om, rows)['lede'] == 'Snow until 3\u00a0PM, a brief spell of freezing rain between 3 and 4\u00a0PM.'
     assert E_tomorrow(rows) == 'Freezing rain tomorrow'
 
 
@@ -560,3 +567,226 @@ def test_metric_snowfall_is_in_centimetres():
     day = _day(dd.build(rows, dd.parse(om, TZ), TZ, '12 hr', dict(UNITS, precip='mm'), _at(2026, 11, 27, 22), 0),
                '2026-11-29')
     assert day['facts']['snow']['unit'] == 'cm' and day['facts']['snow']['depth'] == '16'
+
+
+# ---------------------------------------------------------------- 2026-12-16 review (Astra, verified by Opus)
+def _depth(om, depths):
+    """ Snowfall depth set independently of any water ratio. """
+    for k, v in depths.items():
+        om['hourly']['snowfall'][k] = v
+    return om
+
+
+def test_one_freezing_hour_does_not_make_a_day_of_freezing_rain():
+    om, rows = _split({k: (61, 0.05, 0.05) for k in range(25, 48)} | {48: (66, 0.02, 0.02)})
+    day = _plate(om, rows)
+    assert rows[1]['code'] == 66                                      # the hazard still names the glyph
+    assert day['lede'] == 'Rain all day, a brief spell of freezing rain between 11\u00a0PM and midnight.'
+    assert day['facts']['ice'] == '0.02'
+
+
+def test_a_mixed_day_with_ice_keeps_its_rain_and_snow():
+    # snow early, rain midday, freezing rain in the afternoon: all three named
+    changes = ({k: (73, 0.05, 0.0) for k in range(25, 31)} | {k: (61, 0.04, 0.04) for k in range(31, 36)}
+               | {k: (66, 0.03, 0.03) for k in range(36, 40)})
+    om, rows = _split(changes)
+    day = _plate(om, rows)
+    assert day['lede'].startswith('Rain and snow')
+    assert 'freezing rain from 11\u00a0AM to 3\u00a0PM' in day['lede']
+    snow = day['facts']['snow']
+    assert snow['water'] == '0.30' and snow['rain'] == '0.20' and day['facts']['ice'] == '0.12'
+
+
+def test_a_brief_icy_spell_reads_as_a_spell():
+    om, rows = _split({30: (66, 0.03, 0.03)})
+    assert _plate(om, rows)['lede'].startswith('A brief spell of freezing rain between')
+
+
+def test_a_snow_day_without_every_snowfall_depth_still_says_snow():
+    om, rows = _split({k: (73, 0.04, 0.0) for k in range(25, 49)})
+    om['hourly']['snowfall'][30] = None
+    rows = wk.band_rows(om, START.isoformat())
+    day = _plate(om, rows)
+    snow = day['facts']['snow']
+    assert day['phase'] == 'snow' and snow is not None
+    assert snow['depth'] is None and snow['water'] == '0.96'
+
+
+def test_snow_depth_comes_from_the_forecast_not_a_ratio():
+    om, rows = _split({k: (73, 0.04, 0.0) for k in range(25, 37)})
+    _depth(om, {k: 0.5 for k in range(25, 37)})                       # 12:1, not 7:1
+    rows = wk.band_rows(om, START.isoformat())
+    assert _plate(om, rows)['facts']['snow']['depth'] == '6'
+
+
+def test_traces_of_snow_are_not_counted_as_rain():
+    changes = {30: (73, 0.02, 0.0), 31: (61, 0.02, 0.02)} | {k: (71, 0.008, 0.0) for k in range(32, 42)}
+    om, rows = _split(changes)
+    snow = _plate(om, rows)['facts']['snow']
+    assert snow['rain'] == '0.02' and snow['water'] == '0.10'
+
+
+@pytest.mark.parametrize('snow_w,rain_w,n,expect', [
+    (0.01, 0.03, 1, 'rain'),          # 0.25000000000000006 by float division
+    (0.39, 0.13, 3, 'snow'),          # 0.7499999999999999
+    (0.03, 0.01, 1, 'snow'),
+    (0.02, 0.02, 1, 'mix'),
+])
+def test_phase_boundaries_are_inclusive(snow_w, rain_w, n, expect):
+    hours = [(i, 0, snow_w + rain_w, 0, 0, 0, 0, 73, rain_w, 0) for i in range(n)]
+    assert dd.phase(hours) == expect
+
+
+def test_a_dry_hour_missing_its_code_cannot_split_band_and_plate():
+    om, rows = _split(THURSDAY)
+    om['hourly']['weather_code'][27] = None                           # a dry early hour
+    rows = wk.band_rows(om, START.isoformat())
+    day = _plate(om, rows)
+    assert rows[1]['code'] == 63 and E_tomorrow(rows) == 'Rain tomorrow'
+    assert 'snow' not in day['lede'].lower()
+
+
+def test_freezing_fog_on_a_windy_day_is_still_freezing_fog():
+    om, rows = _coded({k: (48, 0.0) for k in range(25, 49)})
+    for k in range(25, 49):
+        om['hourly']['wind_gusts_10m'][k] = 50.0
+    rows = wk.band_rows(om, START.isoformat())
+    assert rows[1]['gust'] >= 45 and E_tomorrow(rows) == 'Freezing fog tomorrow'
+
+
+def test_a_storm_in_the_hour_before_midnight_belongs_to_the_day_before():
+    # code 95 with rain stamped 00:00 Sunday: the hour 11 PM-midnight Saturday
+    om, rows = _coded({24: (95, 0.1)})
+    day = _plate(om, rows)
+    assert rows[1]['code'] == 3 and E_tomorrow(rows) is None
+    assert 'Thunderstorm' not in day['lede']
+    assert rows[0]['code'] == 95
+
+
+# ---------------------------------------------------------------- 2026-12-16 re-review: each type its own hours
+def test_a_day_mostly_of_ice_leads_with_the_ice():
+    om, rows = _split({k: (66, 0.03, 0.03) for k in range(25, 48)} | {48: (73, 0.03, 0.0)})
+    assert _plate(om, rows)['lede'] == ('Freezing rain all day, '            # 23 of 24 hours
+                                        'a brief snow shower between 11\u00a0PM and midnight.')
+
+
+def test_separate_spells_each_keep_their_own_times():
+    om, rows = _split({31: (66, 0.03, 0.03), 44: (73, 0.02, 0.0)})
+    lede = _plate(om, rows)['lede']
+    assert lede == ('A brief spell of freezing rain between 6 and 7\u00a0AM, '
+                    'a brief snow shower between 7 and 8\u00a0PM.')
+
+
+def test_heaviest_names_the_hours_of_what_the_sentence_names():
+    # heavy ice midnight-4 AM, then lighter snow 4 AM-4 PM, heaviest snow 10 AM-2 PM
+    # the ice hours (0.14 each) are heavier than any four of snow, though
+    # snow is the larger total: the old whole-day peak would say midnight-4 AM
+    changes = ({k: (67, 0.14, 0.14) for k in range(25, 29)}
+               | {k: (73, 0.03, 0.0) for k in range(29, 41)}
+               | {k: (75, 0.12, 0.0) for k in range(35, 39)})
+    om, rows = _split(changes)
+    lede = _plate(om, rows)['lede']
+    assert lede.startswith('Snow from 4\u00a0AM to 4\u00a0PM, heaviest from 10\u00a0AM to 2\u00a0PM, '
+                           'freezing rain until 4\u00a0AM')
+
+
+def test_a_dry_hours_freezing_code_does_not_name_a_shower():
+    om, rows = _coded({30: (61, 0.05), 40: (66, 0.0)})          # the freezing hour carries no water
+    om['hourly']['weather_code'][30] = None                     # and the shower's own code is missing
+    rows = wk.band_rows(om, START.isoformat())
+    assert 'freezing' not in _plate(om, rows)['lede'].lower()
+
+
+
+def test_a_missing_wet_code_does_not_hide_ice_found_elsewhere():
+    om, rows = _split({k: (61, 0.05, 0.05) for k in range(30, 36)} | {48: (66, 0.03, 0.03)})
+    om['hourly']['weather_code'][31] = None                           # an ordinary rainy hour, uncoded
+    rows = wk.band_rows(om, START.isoformat())
+    assert rows[1]['code'] == 66 and E_tomorrow(rows) == 'Freezing rain tomorrow'
+
+
+def test_a_missing_wet_code_does_not_hide_a_storm_found_elsewhere():
+    om, rows = _split({k: (61, 0.05, 0.05) for k in range(30, 36)} | {48: (95, 0.03, 0.03)})
+    om['hourly']['weather_code'][31] = None
+    rows = wk.band_rows(om, START.isoformat())
+    assert rows[1]['code'] == 95 and E_tomorrow(rows) == 'Thunderstorms tomorrow'
+
+
+def test_a_missing_wet_code_still_lets_the_water_decide_rain_or_snow():
+    om, rows = _split(THURSDAY)
+    om['hourly']['weather_code'][37] = None                           # a wet rain hour, uncoded
+    rows = wk.band_rows(om, START.isoformat())
+    assert rows[1]['code'] == 63 and E_tomorrow(rows) == 'Rain tomorrow'
+
+
+def test_freezing_traces_stay_in_the_rain_figure():
+    # ten freezing-coded hours of 0.008 in: no hour measurable, so no ice
+    om, rows = _split({k: (56, 0.008, 0.008) for k in range(30, 40)})
+    day = _plate(om, rows)
+    assert rows[1]['code'] != 56 and E_tomorrow(rows) is None
+    assert day['lede'].startswith(('Dry', 'Mostly dry')) and day['facts']['ice'] is None
+
+
+def test_a_trace_of_snow_depth_is_not_printed_as_zero():
+    om, rows = _split({40: (73, 0.010, 0.006)})
+    om['hourly']['snowfall'][40] = 0.028
+    rows = wk.band_rows(om, START.isoformat())
+    snow = _plate(om, rows)['facts']['snow']
+    assert snow is not None and snow['depth'] is None
+
+
+def test_showers_count_as_liquid():
+    om, rows = _split({k: (80, 0.05, 0.0) for k in range(30, 40)})
+    for k in range(30, 40):
+        om['hourly']['showers'][k] = 0.05                             # all of it convective rain
+        om['hourly']['snowfall'][k] = 0.0
+    rows = wk.band_rows(om, START.isoformat())
+    assert rows[1]['phase'] == 'rain' and rows[1]['code'] == 80
+
+
+def test_a_storm_day_publishes_its_phase_too():
+    om, rows = _split({40: (95, 0.15, 0.15), 41: (61, 0.1, 0.1)})
+    assert rows[1]['code'] == 95 and rows[1]['phase'] == 'rain'
+
+
+@pytest.mark.parametrize('snow_w,rain_w,leads', [
+    (0.02, 0.02, False),              # exactly half: rain leads
+    (0.03, 0.01, True),
+    (0.1, 0.2 + 0.1, False),
+])
+def test_snow_leads_only_past_half(snow_w, rain_w, leads):
+    hours = [(0, 0, snow_w + rain_w, 0, 0, 0, 0, 73, rain_w, 0)]
+    assert dd.snow_leads(hours) is leads
+
+
+
+# ---------------------------------------------------------------- 2026-12-16 third review
+TRACE_TAIL = ({k: 0.03 for k in range(25, 29)} | {k: 0.01 for k in range(29, 35)}
+              | {k: 0.008 for k in range(35, 45)})
+
+
+@pytest.mark.parametrize('code, liquid_share, noun', [(61, 1.0, 'Rain'), (73, 0.0, 'Snow')])
+def test_one_type_days_read_exactly_as_before(code, liquid_share, noun):
+    # traces count toward a one-type day's peak as they always did: no
+    # "heaviest from midnight to 4 AM" on this day
+    om, rows = _split({k: (code, p, round(p * liquid_share, 4)) for k, p in TRACE_TAIL.items()})
+    assert _plate(om, rows)['lede'].startswith(f'{noun} until 10\u00a0AM.')
+
+
+def test_a_day_whose_wet_hours_all_lost_their_codes_is_named_by_its_water():
+    om, rows = _split({48: (73, 0.10, 0.0)})
+    om['hourly']['weather_code'][48] = None
+    rows = wk.band_rows(om, START.isoformat())
+    assert rows[1]['code'] == 73 and rows[1]['phase'] == 'snow' and E_tomorrow(rows) == 'Snow tomorrow'
+
+
+def test_a_wet_hour_coded_as_sky_is_named_by_its_water():
+    om, rows = _split({48: (3, 0.10, 0.0)})                         # 'overcast', 0.10 in of snow's water
+    assert rows[1]['code'] == 73 and E_tomorrow(rows) == 'Snow tomorrow'
+
+
+def test_without_the_split_surviving_wet_codes_still_decide():
+    om, _ = _coded({k: (61, 0.05) for k in range(30, 36)} | {24: (66, 0.004)})
+    om['hourly']['weather_code'][31] = None
+    rows = wk.band_rows(om, START.isoformat())
+    assert rows[1]['code'] == 61 and E_tomorrow(rows) == 'Rain tomorrow'

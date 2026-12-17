@@ -203,14 +203,17 @@ def daily_from_hourly(rows, parsed, tz, precip_unit='in'):
                 row['pp'] = int(round(max(h[3] for h in intv)))
             if whole and all(h[5] is not None for h in intv):
                 row['gust'] = int(round(max(h[5] for h in intv)))       # km/h, the band's fixed unit
-            if whole and all(h[7] is not None and h[2] is not None for h in intv):
+            if whole and all(h[2] is not None for h in intv):
+                # The phase is the water's, whatever the codes say; the code
+                # needs only the hours that carry evidence (day_code). Both
+                # are what the plate computes from the same hours.
                 floor = PRECIP_FLOOR[precip_unit]
                 code = day_code(intv, parsed[1].get(row['date']), floor)
                 if code is not None:
                     row['code'] = code
-                    ph = phase([h for h in intv if h[2] >= floor - 1e-9])
-                    if ph is not None and code in WET_CODES:
-                        row['phase'] = ph
+                ph = phase([h for h in intv if h[2] >= floor - 1e-9])
+                if ph is not None:
+                    row['phase'] = ph
         except Exception:                                             # noqa: BLE001
             pass
         out.append(row)
@@ -229,6 +232,9 @@ _AS_SNOW = {51: 71, 53: 71, 55: 73, 56: 71, 57: 73, 61: 71, 63: 73, 65: 75, 66: 
 # of rain (64 %) at 32-36 F read "Snow all day" while the NWS said "rain and
 # snow, little or no accumulation".
 PHASE_CLEAR = 0.75
+# Shares are float sums: 0.01 / 0.04 is 0.25000000000000006, so the inclusive
+# boundaries compare with this slack.
+_SHARE_EPS = 1e-9
 
 
 def snow_share(hours):
@@ -247,7 +253,7 @@ def snow_leads(hours):
     """ True when snow's water is most of these hours' precipitation, False
     when rain's is, None when it cannot tell. """
     share = snow_share(hours)
-    return None if share is None else share > 0.5
+    return None if share is None else share > 0.5 + _SHARE_EPS
 
 
 def phase(hours):
@@ -256,7 +262,9 @@ def phase(hours):
     share = snow_share(hours)
     if share is None:
         return None
-    return 'snow' if share >= PHASE_CLEAR else 'rain' if share <= 1 - PHASE_CLEAR else 'mix'
+    if share >= PHASE_CLEAR - _SHARE_EPS:
+        return 'snow'
+    return 'rain' if share <= 1 - PHASE_CLEAR + _SHARE_EPS else 'mix'
 
 
 WET_CODES = frozenset(range(51, 68)) | frozenset(range(71, 78)) | frozenset((80, 81, 82, 85, 86))
@@ -278,14 +286,22 @@ def day_code(intv, sun, floor):
     00:00..23:00, whatever the amount, so a trace of drizzle stamped 00:00
     (the previous evening's last hour) named a dry day "Rain" (Wed 2 Dec 2026,
     live: code 51, 0.004 in, the plate dry). Returns None when it cannot tell. """
-    if not intv:
+    if not intv or any(h[2] is None for h in intv):
         return None
     wet = [h[2] >= floor - 1e-9 for h in intv]
+    # A dry hour's missing code is no evidence either way. A wet hour's
+    # missing code hides only what fell in that hour: the hazards found in
+    # the other hours (below) still stand, and the water split still says
+    # rain or snow. Only when nothing else can decide does the day fall back.
+    uncoded_wet = any(w and h[7] is None for h, w in zip(intv, wet))
+    storms = set(storm_hours(intv, floor))
     found = []
     for i, h in enumerate(intv):
+        if h[7] is None:
+            continue
         code = int(h[7])
         if code >= STORM_MIN:
-            if any(wet[j] for j in (i - 1, i, i + 1) if 0 <= j < len(intv)):
+            if h[0] in storms:
                 found.append(code)
         elif code in WET_CODES and wet[i]:
             found.append(code)
@@ -305,12 +321,22 @@ def day_code(intv, sun, floor):
             return max(ice)
         snowy = snow_leads([h for h, w in zip(intv, wet) if w])
         if snowy is None:
-            return max(found)
+            return max(found)     # no split: the wet codes that survive say it
         same = [c for c in found if (c in SNOW_CODES) == snowy]
         if same:
             return max(same)
         swap = _AS_SNOW if snowy else _AS_RAIN
         return max(swap.get(c, 73 if snowy else 63) for c in found)
+    if any(wet):
+        # Measurable water and no wet code to name it (codes missing, or a
+        # sky code on a wet hour): the split still says rain or snow (a
+        # moderate one: the intensity went with the codes). Without the split
+        # a missing code leaves nothing to decide by.
+        snowy = snow_leads([h for h, w in zip(intv, wet) if w])
+        if snowy is not None:
+            return 73 if snowy else 63
+        if uncoded_wet:
+            return None
     if sun and sun[0] and sun[1]:
         light = [h for h in intv if sun[0] < h[0] <= sun[1] + 3600]
     else:
@@ -319,10 +345,26 @@ def day_code(intv, sun, floor):
         light = intv[8:17] if len(intv) >= 17 else intv
     counts = {}
     for h in light:
+        if h[7] is None:
+            continue
         c = int(h[7])
         c = c if c in SKY_CODES else 3
         counts[c] = counts.get(c, 0) + 1
+    if not counts:
+        return None
     return max(counts, key=lambda c: (counts[c], SKY_CODES.index(c)))
+
+
+def storm_hours(intv, floor):
+    """ The stamps of the hours (ending at the stamp) whose thunderstorm code
+    has evidence: a measurable amount in that hour or a neighbouring one (a
+    storm's rain may land an hour either side of its code). The band's code
+    (day_code) and the plate's sentence (story) both use this, so they cannot
+    disagree about a storm. """
+    wet = [h[2] is not None and h[2] >= floor - 1e-9 for h in intv]
+    return [h[0] for i, h in enumerate(intv)
+            if h[7] is not None and int(h[7]) >= STORM_MIN
+            and any(wet[j] for j in (i - 1, i, i + 1) if 0 <= j < len(intv))]
 
 
 # ---------------------------------------------------------------- the clock
@@ -609,60 +651,105 @@ def story(row, hours, sun, tz, style, units, now=None, history=None):
 
     wet = [h[0] for h in live_intv if (h[2] or 0) >= floor - 1e-9]
     codes = [h[7] for h in live_inst + live_intv if h[7] is not None]
-    wet_codes = [h[7] for h in live_intv if h[0] in wet and h[7] is not None]
     wet_hours = [h for h in live_intv if h[0] in wet]
     ph = phase(wet_hours)
-    noun = _noun(wet_codes or codes, row.get('code'), ph)
+    # Freezing rain is named for its own hours, and whatever else falls for
+    # its own: each gets its own timing, and the one with more water leads
+    # ("Rain all day, freezing rain from 11 PM on"; "Freezing rain until
+    # 11 PM, a brief snow shower between 11 PM and midnight"). One icy hour in
+    # a day of rain is not "Freezing rain all day".
+    def is_ice(h):
+        return h[7] is not None and int(h[7]) in FREEZING_CODES
+    ice_hours = [h for h in wet_hours if is_ice(h)]
+    other = [h for h in wet_hours if not is_ice(h)]
     total = sum(h[2] or 0 for h in live_intv)
     spells = _spells(wet)
     window_hours = max(1, round((last - first) / 3600))
+    rest = ' for the rest of today' if today else ' all day'
 
-    # heaviest four hours, when a fair share of the day falls in them
+    def noun_of(hours):
+        wet_codes = [h[7] for h in hours if h[7] is not None]
+        if hours is wet_hours:
+            # no wet code at all: the codes of the day, but never a dry
+            # hour's freezing code (that would name an ordinary shower ice)
+            fallback = [c for c in codes if int(c) not in FREEZING_CODES]
+            return _noun(wet_codes or fallback, row.get('code'), ph)
+        return _noun(wet_codes, None, phase(hours))
+
+    def timing(noun, stamps, lead):
+        """ When this one type falls, in words, over its own hours. """
+        sp = _spells(stamps)
+        if len(stamps) >= 0.75 * window_hours or (len(sp) == 1 and sp[0][0] <= first and sp[0][1] >= last):
+            text = noun + rest
+        elif len(sp) == 1 and sp[0][1] - sp[0][0] <= 2 * 3600:
+            shower = ('snow shower' if noun == 'snow' else 'shower' if noun == 'rain'
+                      else 'shower of rain and snow' if noun == 'rain and snow' else f'spell of {noun}')
+            text = f'a brief {shower} between {span_label(sp[0][0], sp[0][1], tz, style, " and ")}'
+        elif len(sp) == 1:
+            s0, s1 = sp[0]
+            if s0 <= first:
+                text = f'{noun} until {hour_label(s1, tz, style)}'
+            elif s1 >= last:
+                text = f'{noun} from {hour_label(s0, tz, style)} on'
+            else:
+                text = f'{noun} from {span_label(s0, s1, tz, style)}'
+        elif lead:
+            text = f'{noun} on and off' + (' for the rest of today' if today else '')
+        else:
+            text = f'{noun} at times'
+        return text[0].upper() + text[1:] if lead else text
+
+    if ice_hours and other:
+        ice_amt = sum(h[2] for h in ice_hours)
+        other_amt = sum(h[2] for h in other)
+        lead_hours, then_hours = (ice_hours, other) if ice_amt > other_amt + 1e-9 else (other, ice_hours)
+    else:
+        lead_hours, then_hours = wet_hours, []
+    lead_set = {h[0] for h in lead_hours}
+
+    # heaviest four hours, when a fair share of the water falls in them. One
+    # type: every hour's water, traces too, exactly as before freezing rain
+    # had its own clause. Two types: only the leading type's measurable hours
+    # (the other's count as none), so "heaviest" describes what the sentence
+    # names.
     bracket = None
-    if len(wet) >= 4 and total >= 4 * floor:
+    if then_hours:
+        def counts(h):
+            return h[0] in lead_set
+        lead_total, lead_n, lead_spells = sum(h[2] for h in lead_hours), len(lead_hours), _spells(sorted(lead_set))
+    else:
+        def counts(h):
+            return True
+        lead_total, lead_n, lead_spells = total, len(wet), spells
+    if lead_n >= 4 and lead_total >= 4 * floor:
         best = None
         for i in range(len(live_intv) - 3):
             chunk = live_intv[i:i + 4]
-            s = sum(h[2] or 0 for h in chunk)
+            s = sum((h[2] or 0) for h in chunk if counts(h))
             if best is None or s > best[0] + 1e-9:
                 best = (s, chunk[0][0] - 3600, chunk[-1][0])
-        wet_span = spells[-1][1] - spells[0][0] if spells else 0
-        # a real peak: a fair share of the day, falling clearly harder than the
-        # day's wet-hour average (steady drizzle has no 'heaviest')
-        if best and best[0] >= 0.35 * total and wet_span > 4 * 3600 and best[0] / 4 >= 1.5 * total / len(wet):
+        wet_span = lead_spells[-1][1] - lead_spells[0][0] if lead_spells else 0
+        # a real peak: a fair share of the water, falling clearly harder than
+        # its wet-hour average (steady drizzle has no 'heaviest')
+        if best and best[0] >= 0.35 * lead_total and wet_span > 4 * 3600 and \
+                best[0] / 4 >= 1.5 * lead_total / lead_n:
             bracket = {'t0': best[1], 't1': best[2], 'amount': fmt_amount(best[0], pu),
                        'when': span_label(best[1], best[2], tz, style)}
             bracket['label'] = f'{bracket["amount"]} {pu}, {bracket["when"]}'
 
-    # the precipitation sentence
-    storm_t = next((h[0] for h in live_inst if h[7] is not None and h[7] >= STORM_MIN), None)
-    rest = ' for the rest of today' if today else ' all day'
+    # the precipitation sentence; a storm only on the evidence the band's code uses
+    storm_t = next((t - 1800 for t in storm_hours(intv, floor) if not today or t > now), None)
     if not wet:
         pp = row.get('pp') if not today else max([h[3] or 0 for h in live_intv] or [0])
         precip = 'Dry' if (pp or 0) < 30 else 'Mostly dry'
         if today:
             precip += ' for the rest of today'
-    elif len(wet) >= 0.75 * window_hours:
-        precip = noun.capitalize() + rest
-    elif len(spells) == 1 and spells[0][1] - spells[0][0] <= 2 * 3600:
-        s = spells[0]
-        shower = ('snow shower' if noun == 'snow' else 'shower' if noun == 'rain'
-                  else 'shower of rain and snow' if noun == 'rain and snow' else noun)
-        precip = f'A brief {shower} between {span_label(s[0], s[1], tz, style, " and ")}'
-    elif len(spells) == 1:
-        s = spells[0]
-        if s[0] <= first and s[1] >= last:
-            precip = noun.capitalize() + rest
-        elif s[0] <= first:
-            precip = f'{noun.capitalize()} until {hour_label(s[1], tz, style)}'
-        elif s[1] >= last:
-            precip = f'{noun.capitalize()} from {hour_label(s[0], tz, style)} on'
-        else:
-            precip = f'{noun.capitalize()} from {span_label(s[0], s[1], tz, style)}'
     else:
-        precip = f'{noun.capitalize()} on and off' + (' for the rest of today' if today else '')
-    if bracket:
-        precip += f', heaviest from {bracket["when"]}'
+        precip = timing(noun_of(lead_hours), [h[0] for h in lead_hours], True)
+        if bracket:
+            precip += f', heaviest from {bracket["when"]}'
+        if then_hours:
+            precip += ', ' + timing(noun_of(then_hours), [h[0] for h in then_hours], False)
 
     # wind: the strongest gust over the window, timed as the hour it blew in
     gusts = [h for h in live_intv if h[5] is not None]
@@ -705,19 +792,34 @@ def story(row, hours, sun, tz, style, units, now=None, history=None):
         elif len(spells) == 1 and wet and len(wet) < 0.75 * window_hours:
             rain_note += f' · {span_label(spells[0][0], spells[0][1], tz, style)}'
     # snow: how deep it falls, and how much of the day's water it is. Snowfall
-    # is what lands, not what stays: at 33-36 F much of it melts.
+    # is what lands, not what stays: at 33-36 F much of it melts. The amounts
+    # are summed unrounded over the same hours as the day's total (every hour
+    # in the window, traces included), so snow water + rain is the total.
+    # Measurable hours decide only the phase. The depth is null when an hour
+    # with water lacks its snowfall: the figure then says water, never "Rain".
     snow = None
-    if ph in ('snow', 'mix') and all(len(h) > 9 and h[9] is not None for h in wet_hours):
-        su = 'in' if pu == 'in' else 'cm'
-        depth = sum(h[9] for h in wet_hours)
-        water = sum(snow_water(h) or 0 for h in wet_hours)
-        if depth > 0 and water >= floor - 1e-9:
-            small = 1 if su == 'in' else 2
-            snow = {'depth': f'{depth:.1f}' if depth < small else str(int(round(depth))), 'unit': su,
-                    'water': fmt_amount(water, pu), 'rain': fmt_amount(max(0.0, total - water), pu)}
-    # freezing rain: how much of the water lands as ice (the hours coded freezing)
+    damp = [h for h in live_intv if (h[2] or 0) > 0]
+    # freezing rain: the water of the measurable hours coded freezing, the
+    # same hours the sentence names and the band's code counts. A freezing
+    # code on a trace hour is no more ice than a trace of drizzle is rain:
+    # its water stays in the rain figure.
     ice_water = sum(min(h[8], h[2]) if len(h) > 8 and h[8] is not None else h[2]
-                    for h in wet_hours if h[7] is not None and int(h[7]) in FREEZING_CODES)
+                    for h in ice_hours)
+    if ph in ('snow', 'mix') and all(len(h) > 8 and h[8] is not None for h in damp):
+        su = 'in' if pu == 'in' else 'cm'
+        water = sum(max(0.0, h[2] - min(h[8], h[2])) for h in damp)
+        depth = (sum(h[9] for h in damp)
+                 if all(len(h) > 9 and h[9] is not None for h in damp) else None)
+        small = 1 if su == 'in' else 2
+        # 'rain' is the liquid that is not freezing: snow + rain + ice = total
+        shown = None
+        if depth and depth > 0:
+            shown = f'{depth:.1f}' if depth < small else str(int(round(depth)))
+            if float(shown) == 0:
+                shown = None  # a trace: "up to 0.0 in of snow" says nothing true
+        snow = {'depth': shown,
+                'unit': su, 'water': fmt_amount(water, pu),
+                'rain': fmt_amount(max(0.0, total - water - ice_water), pu)}
     ice = fmt_amount(ice_water, pu) if ice_water >= floor - 1e-9 else None
     if peak is None:
         wind_note = ''
@@ -768,7 +870,7 @@ def story(row, hours, sun, tz, style, units, now=None, history=None):
         'lede': lede,
         'facts': {
             'rain': {'note': rain_note, 'hourlyTotal': fmt_amount(total, pu)},
-            'snow': snow,           # {depth, unit, water, rain} on a snow or mixed day, else null
+            'snow': snow,           # {depth|null, unit, water, rain (not freezing)} on a snow or mixed day, else null
             'ice': ice,             # the freezing rain's water ("0.30"), or null
             'wind': {'value': gust_v, 'unit': wlabel, 'note': wind_note},
             'temp': {'note': temp_note},

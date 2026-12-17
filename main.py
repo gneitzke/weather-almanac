@@ -129,6 +129,7 @@ from lib.status       import station
 from lib              import settings     as userSettings
 from lib              import properties
 from lib              import config
+from lib              import config_units
 
 # ==============================================================================
 # IMPORT REQUIRED PANELS
@@ -283,6 +284,9 @@ class wfpiconsole(App):
     def build_config(self, config):
         config.optionxform = str
         config.read('wfpiconsole.ini')
+        # One spelling for every unit ('IN ' is 'in'): every consumer compares
+        # them exactly (in memory only; the file is left as written)
+        config_units.canonical_units(config)
 
     # BUILD 'WeatherFlowPiConsole' APP CLASS SETTINGS
     # --------------------------------------------------------------------------

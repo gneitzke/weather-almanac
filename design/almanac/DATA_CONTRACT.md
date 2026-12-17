@@ -53,7 +53,14 @@ the HTML shows an em-dash for null. Emitter converts from the app's
   // for a field whose hours are incomplete.
   // code comes from the same hours on evidence (almanac_day_detail.day_code):
   // a wet code only where its hour has a measurable amount in the rain unit,
-  // a thunderstorm code where its hour or a neighbouring one does. A storm
+  // a thunderstorm code where its hour or a neighbouring one does (the
+  // plate's "Thunderstorms possible" uses the same evidence, storm_hours). A
+  // dry hour's missing code is no evidence. A wet hour's missing code hides
+  // only that hour: storms and ice found in the others still win, and the
+  // wet codes that survive still name the day (by the water split when there
+  // is one). With water but no wet code left (codes missing, or a sky code on
+  // a wet hour) the split says 73 or 63; only a wet hour with neither a code
+  // nor the split keeps Open-Meteo's daily code. A storm
   // wins, then freezing rain or drizzle (the hazard, however brief);
   // otherwise rain or snow, whichever is most of the wet hours' water
   // (Open-Meteo's rain + showers against the rest of precipitation), names
@@ -67,12 +74,20 @@ the HTML shows an em-dash for null. Emitter converts from the app's
   // phase (wet days with Open-Meteo's split only): "snow" when snow is at least
   // 75% of the wet hours' water, "rain" at 25% or less, "mix" between (Sun 20
   // Dec 2026: 64% snow at 32-36 F read "Snow all day"; the NWS said rain and
-  // snow). The band and plate draw a mix as rain-and-snow; code keeps the
-  // leading phase's code for older readers. Absent when unknown or dry.
-  // qpf is the day's expected precipitation in rainUnit (Open-Meteo is asked
+  // snow); both bounds inclusive, compared with 1e-9 slack. It is the water's,
+  // whatever the code: a storm or freezing day carries it too, and readers
+  // apply it only to rain and snow codes (a storm stays a storm). Absent when
+  // unknown or dry. The band and plate draw a mix as rain-and-snow; code keeps
+  // the leading phase's code for older readers.
+  // qpf is the day's expected precipitation in fcRainUnit (Open-Meteo is asked
   // for inch when the station is configured in inches, mm otherwise); null
   // when unknown. The band prints it after the chance and hides it below
   // what the unit can show (0.01 in / 0.1 mm). gust is km/h, a fixed unit.
+  // The forecast is used only in the units it was fetched in: after a units
+  // change the snapshot is dropped (fcDaily [] and fcStale true) and refetched.
+  // fcRainUnit: the unit the forecast's amounts are in, "in" or "mm" (a cm
+  // console gets mm), from its own fetch; the page reads forecast amounts in
+  // it and rainUnit only for the station's observations. null with no forecast.
   "fcDaily": [{"day": "SAT", "date": "2026-08-29", "today": true, "hi": 64, "lo": 54, "code": 95, "pp": 95, "qpf": 0.34, "gust": 38, "phase": "rain"}],
   // Hourly forecast temperature (Open-Meteo, the SAME fetch as fcDaily), from
   // the current station-local hour through the end of tomorrow — 48 points at
@@ -86,7 +101,7 @@ the HTML shows an em-dash for null. Emitter converts from the app's
   "fcHourly": [[1756400000, 71.2], [1756403600, 73.4]],
   "fcStale": false,   // true when no successful forecast fetch in 24 h; the console hides the band
   "fcAgeSec": 1800,   // seconds since the last SUCCESSFUL forecast fetch (null = never)
-  "fcDetailRev": "1764530000-2026113010-3fa2b9c1",  // names the forecast.json written from THIS
+  "fcDetailRev": "1796066000-2026113010-3fa2b9c1",  // names the forecast.json written from THIS
                       // forecast (see "forecast.json" below); null when this run has none
 
   // Wind  (dir in degrees; cardinal string; needle rotates to dir)
@@ -142,8 +157,8 @@ the HTML shows an em-dash for null. Emitter converts from the app's
   // (see "Alerts on the day plate" below). Not collapsed by name, not capped at 3.
   "alertSpans": [
     { "event": "Wind Advisory", "level": "advisory", "priority": 2, "tone": "water",
-      "start": 1764525600, "startKnown": true,   // onset; false: no onset, placed at the message time
-      "end": 1764554400,                         // ends; null = until further notice
+      "start": 1796061600, "startKnown": true,   // onset; false: no onset, placed at the message time
+      "end": 1796090400,                         // ends; null = until further notice
       "days": ["2026-11-30"],                    // station-local dates it touches (band days only)
       "refs": ["urn:oid:…", "urn:oid:…"],        // its own id and every message it supersedes
       "whenText": "Mon 10 AM to 6 PM" }          // station time, the console's clock
@@ -200,7 +215,8 @@ rain and temperature and a sentence about it. Its data does not ride in
 while there is none. It comes from the same Open-Meteo request as `fcDaily` and
 `fcHourly`: that request now asks for hourly `temperature_2m, precipitation,
 precipitation_probability, wind_speed_10m, wind_gusts_10m, wind_direction_10m,
-weather_code` and daily `sunrise, sunset`, for 8 days (`forecast_days=8`, no
+weather_code, rain, showers, snowfall` (rain + showers is the liquid; snowfall
+is depth, inches with inch precipitation, else cm) and daily `sunrise, sunset`, for 8 days (`forecast_days=8`, no
 `forecast_hours`), so the seventh day has its 24:00 slot. `fcHourly` is
 unchanged: the current hour through the end of tomorrow, 48 points at most.
 
@@ -225,27 +241,34 @@ are 23 or 25 hours.
 
 ```jsonc
 {
-  "version": 1, "rev": "1764530000-2026113010-3fa2b9c1",
-  "fetchedTs": 1764530000,        // the successful fetch this came from
-  "builtTs": 1764532800,
+  "version": 1, "rev": "1796066000-2026113010-3fa2b9c1",
+  "fetchedTs": 1796066000,        // the successful fetch this came from
+  "builtTs": 1796068800,
   "units": { "temp": "F", "precip": "in", "wind": "mph" },   // precip: "in" or "mm" (a cm console gets mm, as the band does)
   "clock": "12 hr",               // Display/TimeFormat; every label below follows it
   "days": [                       // one per band row, same dates, same order
     { "date": "2026-12-01", "hourly": false },   // the hourly forecast does not cover this whole day
     {
       "date": "2026-11-30", "hourly": true, "today": false, "nowTs": null,  // nowTs: build time, today only
-      "start": 1764489600, "end": 1764576000,    // station-local midnight to midnight (23/24/25 h)
-      "inst": [[1764489600, 46.0, 9, 160], ...], // [epoch, temp, sustained wind, dir deg] AT the stamp
-      "intv": [[1764493200, 0.01, 55, 15, 0.0, 0], ...], // [end epoch, precip, chance %, gust, snow's water, freezing 1/0] for the hour ENDING at it
-      "phase": "rain",                           // the wet hours: "rain" | "snow" | "mix", null when dry or unsplit
-      "ticks": [[1764489600, "midnight"], [1764500400, "3 AM"], ...],   // wall-clock 0,3,..,21 and the end
-      "sun": { "rise": 1764517140, "set": 1764548340, "riseLabel": "7:39 AM", "setLabel": "4:19 PM" },
+      "start": 1796025600, "end": 1796112000,    // station-local midnight to midnight (23/24/25 h)
+      "inst": [[1796025600, 46.0, 9, 160], ...], // [epoch, temp, sustained wind, dir deg] AT the stamp
+      "intv": [[1796029200, 0.01, 55, 15, 0.0, 0], ...], // [end epoch, precip, chance %, gust, snow's water (null without the split), freezing 1/0] for the hour ENDING at it
+      "phase": "mix",                            // the wet hours: "rain" | "snow" | "mix", null when dry or unsplit
+      "ticks": [[1796025600, "midnight"], [1796036400, "3 AM"], ...],   // wall-clock 0,3,..,21 and the end
+      "sun": { "rise": 1796053140, "set": 1796084340, "riseLabel": "7:39 AM", "setLabel": "4:19 PM" },
       "scale": { "rain": 0.10, "wind": 40 },     // lane full scale per hour (fixed per unit; wind grows on a stormier day)
-      "lede": "Rain all day, heaviest from noon to 4 PM. Windy, gusts to 38 mph in the afternoon.",
+      // freezing rain is named for its own hours: a day that is mostly
+      // something else gets a clause ("..., freezing rain from 9 AM to 4 PM")
+      "lede": "Rain and snow all day, heaviest from noon to 4 PM, freezing rain from 9 AM to noon. Windy, gusts to 38 mph in the afternoon.",
       "facts": { "rain": { "note": "94% chance · 0.24 in between noon and 4 PM", "hourlyTotal": "0.60" },
-                 // snow or mix days only, else null: snowfall depth (in, or cm with mm
-                 // rain), and the wet hours' water split into snow's and rain's
-                 "snow": { "depth": "5", "unit": "in", "water": "0.74", "rain": "0.41" },
+                 // snow or mix days only, else null. Summed unrounded over every
+                 // hour of the window (traces too), so water + rain + ice ==
+                 // hourlyTotal up to rounding: water is snow's, rain the liquid
+                 // that is not freezing. depth: snowfall (in, or cm with mm
+                 // rain), null when an hour with water lacks its snowfall (the
+                 // page then shows the water, labelled as water)
+                 "snow": { "depth": "2", "unit": "in", "water": "0.24", "rain": "0.27" },
+                 "ice": "0.09",          // the freezing hours' water, null below what the unit shows
                  "wind": { "value": 38, "unit": "mph", "note": "from the SW, strongest 4 to 5 PM" },
                  "temp": { "note": "high around 1 PM, little change all day" } },
       "marks": { "rain": { "t0": ..., "t1": ..., "amount": "0.24", "when": "noon to 4 PM", "label": "0.24 in, noon to 4 PM" },
@@ -275,11 +298,11 @@ rows' report interval [17] (one minute for `bucket=a`), not an assumption.
 
 ```jsonc
 "obs": {
-  "intv": [[1764493200, 0.02, 14, 25, 200], ...], // [hour end, rain, mean wind, max gust, dir]; nulls = no record
-  "temps": [[1764489600, 41.5], ...],          // at each 3-hour tick up to now (nearest row within 10 min)
-  "gaps": [[1764496800, 1764504000]],          // hours on record for under half their length
-  "last": 1764541800,                          // newest row
-  "peak": { "t": 1764515460, "value": 36, "kmh": 58.0, "label": "7:31 AM" }
+  "intv": [[1796029200, 0.02, 14, 25, 200], ...], // [hour end, rain, mean wind, max gust, dir]; nulls = no record
+  "temps": [[1796025600, 41.5], ...],          // at each 3-hour tick up to now (nearest row within 10 min)
+  "gaps": [[1796032800, 1796040000]],          // hours on record for under half their length
+  "last": 1796077800,                          // newest row
+  "peak": { "t": 1796051460, "value": 36, "kmh": 58.0, "label": "7:31 AM" }
 }
 ```
 
@@ -308,7 +331,11 @@ and the sentence. The sentence rules: dry, mostly dry (chance 30 % or more),
 all day (wet in three quarters of the hours), a brief shower (one spell of two
 hours or less), a single spell ("until", "from ... on", "from ... to"), on and
 off; "heaviest" only for a four-hour window holding 35 % of the day and falling
-at 1.5x the wet-hour average; thunderstorms lead when a 95+ code appears; windy
+at 1.5x the wet-hour average (on a day of one type, every hour's water counts,
+traces too; when freezing rain shares the day, each type is timed over its own
+measurable hours, the one with more water leads, a second clause follows, e.g.
+"Rain all day, a brief spell of freezing rain between 11 PM and midnight", and
+"heaviest" is reckoned over the leading type's hours alone); thunderstorms lead when a 95+ code has a measurable amount in its hour or a neighbouring one (storm_hours, the band's own evidence); windy
 from 45 km/h gusts (the band's threshold), breezy from 30 on a dry day, calm
 under 20. Today speaks only for the hours still to come, and the page shows the
 station's own rain so far.

@@ -74,7 +74,7 @@ def test_one_request_asks_for_everything_the_plate_draws(make_emitter, monkeypat
     assert len(seen) == 1
     url = seen[0]
     for field in ('temperature_2m', 'precipitation', 'precipitation_probability', 'wind_speed_10m',
-                  'wind_gusts_10m', 'wind_direction_10m', 'weather_code'):
+                  'wind_gusts_10m', 'wind_direction_10m', 'weather_code', 'rain', 'showers', 'snowfall'):
         assert field in url.split('&hourly=')[1].split('&')[0].split(',')
     assert 'sunrise' in url and 'sunset' in url
     assert 'forecast_days=8' in url and 'forecast_hours' not in url
@@ -220,3 +220,204 @@ def test_the_band_publishes_the_true_days_rain(make_emitter, monkeypatch):
     doc = json.loads(_detail_path(emitter).read_text())
     day = next(d for d in doc['days'] if d['date'] == tomorrow['date'])
     assert day['facts']['rain']['hourlyTotal'] == '0.05'
+
+
+def test_a_units_change_refetches_instead_of_relabelling(make_emitter, monkeypatch):
+    """ 2026-12-16 review: the snapshot kept no units, so switching Precip
+    from mm to in turned 7 cm of snow into "7 in" until the next hourly fetch.
+    Now the snapshot records its units; a mismatch drops it and refetches. """
+    emitter = _fetched(make_emitter, monkeypatch)
+    assert emitter._fc_result.units == ('F', 'in')
+    assert len(emitter._build_payload()['fcDaily']) == 7
+
+    kicked = []
+    monkeypatch.setattr(emitter, '_check_forecast', lambda *_: kicked.append(1))
+    emitter.app.config['Units']['Precip'] = 'mm'
+    payload = emitter._build_payload()
+    assert kicked == [1]                                      # a fetch in the new units
+    assert payload['fcDaily'] == [] and payload['fcStale'] is True
+    assert emitter._fc_result.ts is None                      # the 2-minute first-fetch retry applies
+
+    seen = []
+    _serve(monkeypatch, _week(), seen)
+    emitter._do_forecast()
+    assert 'precipitation_unit=mm' in seen[0]
+    assert emitter._fc_result.units == ('F', 'mm')
+    assert len(emitter._build_payload()['fcDaily']) == 7
+    assert json.loads(_detail_path(emitter).read_text())['units']['precip'] == 'mm'
+
+
+def test_a_temperature_units_change_refetches_too(make_emitter, monkeypatch):
+    emitter = _fetched(make_emitter, monkeypatch)
+    monkeypatch.setattr(emitter, '_check_forecast', lambda *_: None)
+    emitter.app.config['Units']['Temp'] = 'c'
+    assert emitter._build_payload()['fcDaily'] == []
+
+
+def test_a_refused_refetch_is_asked_again_not_lost(make_emitter, monkeypatch):
+    """ Re-review: the tick dropped the snapshot while the last fetch was still
+    registered as running, spawn() refused the new one, and nothing asked
+    again until the hourly poll. Now it is asked every FC_REFETCH_SEC until a
+    forecast in the right units lands. """
+    emitter = _fetched(make_emitter, monkeypatch)
+    asked = []
+    monkeypatch.setattr(emitter, '_check_forecast', lambda *_: asked.append(1))   # refused: does nothing
+    clock = [time.time()]
+    monkeypatch.setattr(ae.time, 'time', lambda: clock[0])
+    emitter.app.config['Units']['Precip'] = 'mm'
+    emitter._build_payload()
+    assert asked == [1]
+    clock[0] += 10
+    emitter._build_payload()
+    assert asked == [1]                                       # not every tick
+    clock[0] += ae.FC_REFETCH_SEC
+    emitter._build_payload()
+    assert asked == [1, 1]                                    # asked again
+    _serve(monkeypatch, _week())
+    emitter._do_forecast()                                    # it lands, in mm
+    clock[0] += ae.FC_REFETCH_SEC
+    assert len(emitter._build_payload()['fcDaily']) == 7
+    assert asked == [1, 1] and emitter._fc_refetch_for is None
+
+
+def test_unreadable_settings_keep_the_forecast(make_emitter, monkeypatch):
+    emitter = _fetched(make_emitter, monkeypatch)
+    asked = []
+    monkeypatch.setattr(emitter, '_check_forecast', lambda *_: asked.append(1))
+    real_get = emitter.app.config.get
+
+    def flaky(section, option, *a, **kw):
+        if (section, option) == ('Units', 'Precip'):
+            raise KeyError(option)
+        return real_get(section, option, *a, **kw)
+    monkeypatch.setattr(emitter.app.config, 'get', flaky)
+    for _ in range(4):
+        payload = emitter._build_payload()
+        assert len(payload['fcDaily']) == 7                   # not a units change
+    assert asked == []
+    doc = json.loads(_detail_path(emitter).read_text())
+    assert doc['units']['precip'] == 'in'                     # the snapshot's own units
+
+
+@pytest.mark.parametrize('spelling', ['IN', ' in ', 'In'])
+def test_any_spelling_of_inches_is_inches(make_emitter, monkeypatch, spelling):
+    seen = []
+    _serve(monkeypatch, _week(), seen)
+    emitter = make_emitter(scn.all_none(), config=make_config(Units={'Precip': spelling}))
+    emitter._do_forecast()
+    assert 'precipitation_unit=inch' in seen[0]
+    payload = emitter._build_payload()
+    assert payload['rainUnit'] == 'in' and len(payload['fcDaily']) == 7
+    assert json.loads(_detail_path(emitter).read_text())['units']['precip'] == 'in'
+
+
+def test_a_newer_forecast_is_never_dropped_for_an_older_ones_units(make_emitter, monkeypatch):
+    emitter = _fetched(make_emitter, monkeypatch)
+    monkeypatch.setattr(emitter, '_check_forecast', lambda *_: None)
+    emitter.app.config['Units']['Precip'] = 'mm'
+    _serve(monkeypatch, _week())
+    emitter._do_forecast()                                    # the mm forecast lands first
+    assert emitter._fc_result.units == ('F', 'mm')
+    assert len(emitter._build_payload()['fcDaily']) == 7      # and is kept
+
+
+def test_the_page_gets_the_forecasts_own_rain_unit(make_emitter, monkeypatch):
+    """ Third review: with the setting unreadable, rainUnit was null and the
+    page fell back to inches, so 15.21 mm read as 15.21 in. """
+    _serve(monkeypatch, _week())
+    emitter = make_emitter(scn.all_none(), config=make_config(Units={'Precip': 'mm'}))
+    emitter._do_forecast()
+    real_get = emitter.app.config.get
+    monkeypatch.setattr(emitter.app.config, 'get', lambda s, o, *a, **k:
+                        (_ for _ in ()).throw(KeyError(o)) if (s, o) == ('Units', 'Precip') else real_get(s, o, *a, **k))
+    payload = emitter._build_payload()
+    assert payload['fcRainUnit'] == 'mm' and payload['rainUnit'] is None
+
+
+def test_a_fetch_with_unreadable_settings_keeps_the_last_units(make_emitter, monkeypatch):
+    emitter = _fetched(make_emitter, monkeypatch)                      # F and in
+    real_get = emitter.app.config.get
+    monkeypatch.setattr(emitter.app.config, 'get', lambda s, o, *a, **k:
+                        (_ for _ in ()).throw(KeyError(o)) if (s, o) == ('Units', 'Precip') else real_get(s, o, *a, **k))
+    seen = []
+    _serve(monkeypatch, _week(), seen)
+    emitter._do_forecast()
+    assert 'precipitation_unit=inch' in seen[0] and 'temperature_unit=fahrenheit' in seen[0]
+    assert emitter._fc_result.units == ('F', 'in')
+
+
+def test_a_successful_fetch_disarms_the_pending_retry(make_emitter, monkeypatch):
+    emitter = _fetched(make_emitter, monkeypatch)
+    cancelled = []
+    monkeypatch.setattr(emitter._runtime, 'cancel_retry', lambda key: cancelled.append(key))
+    _serve(monkeypatch, _week())
+    emitter._do_forecast()
+    assert cancelled == ['forecast']
+
+
+def test_the_snapshot_dropped_is_the_one_read_under_the_lock(make_emitter, monkeypatch):
+    """ The fetch thread publishes under _fc_lock; the tick must read and drop
+    under the same lock, so a correct forecast published while the tick waits
+    is the one it sees, not the stale one it would have read before. """
+    emitter = _fetched(make_emitter, monkeypatch)              # F, in
+    monkeypatch.setattr(emitter, '_check_forecast', lambda *_: None)
+    emitter.app.config['Units']['Precip'] = 'mm'
+    fresh = emitter._fc_result._replace(units=('F', 'mm'))
+
+    class PublishesWhileWaited:
+        """ The worker wins the race: it publishes just as the tick acquires. """
+        def __enter__(self):
+            emitter._fc_result = fresh
+            return self
+
+        def __exit__(self, *exc):
+            return False
+    monkeypatch.setattr(emitter, '_fc_lock', PublishesWhileWaited())
+    snap = emitter._fc_units_checked(emitter.app.config, time.time())
+    assert snap is fresh and emitter._fc_result is fresh
+
+
+def _unreadable_precip(monkeypatch, config):
+    real_get = config.get
+    monkeypatch.setattr(config, 'get', lambda s, o, *a, **k:
+                        (_ for _ in ()).throw(KeyError(o)) if (s, o) == ('Units', 'Precip') else real_get(s, o, *a, **k))
+
+
+def test_a_cold_start_reads_each_unit_on_its_own(make_emitter, monkeypatch):
+    seen = []
+    _serve(monkeypatch, _week(), seen)
+    emitter = make_emitter(scn.all_none())                             # Temp f, no forecast yet
+    _unreadable_precip(monkeypatch, emitter.app.config)
+    emitter._do_forecast()
+    assert 'temperature_unit=fahrenheit' in seen[0] and 'precipitation_unit=mm' in seen[0]
+    assert emitter._fc_result.units == ('F', 'mm')
+
+
+def test_a_units_change_outage_has_one_retrier(make_emitter, monkeypatch):
+    import urllib.request
+    emitter = _fetched(make_emitter, monkeypatch)
+    emitter._runtime.running = True
+    monkeypatch.setattr(emitter, '_check_forecast', lambda *_: None)
+    emitter.app.config['Units']['Precip'] = 'mm'
+    emitter._build_payload()                                            # dropped; refetch owned by the tick
+    monkeypatch.setattr(urllib.request, 'urlopen', lambda *a, **k: (_ for _ in ()).throw(OSError('down')))
+    emitter._do_forecast()                                              # fails
+    assert 'forecast' not in emitter._runtime.retries                   # no boot retry beside it
+
+
+def test_cancelling_a_retry_leaves_no_dead_handle():
+    from lib.provider_runtime import ProviderRuntime
+
+    class Handle:
+        def cancel(self):
+            pass
+
+    class Clock:
+        def schedule_once(self, cb, t):
+            return Handle()
+    rt = ProviderRuntime(lambda: Clock(), None)
+    rt.running = True
+    for _ in range(50):
+        rt.schedule_retry('forecast', lambda dt: None, 120)
+        rt.cancel_retry('forecast')
+    assert rt.events == [] and rt.retries == {}

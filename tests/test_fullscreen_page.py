@@ -3,6 +3,7 @@ iframe. The kiosk URL never sets it, so the panel's own layout is untouched;
 an iframe shows it only when the frame grants allow="fullscreen", because the
 page asks the browser whether the Fullscreen API is enabled for it. """
 import json
+import pytest
 from pathlib import Path
 
 from tests.test_radar_warnings_ux_page import BOOT, PAGE, browser  # noqa: F401
@@ -11,12 +12,15 @@ WX = json.dumps(json.loads(Path('tests/fixtures/radar_engine_contract_payload.js
 HOST = 'http://ha.test/'                     # stands in for Home Assistant's origin
 
 
-def _open(browser, url, frame_allow=None):  # noqa: F811
+def _open(browser, url, frame_allow=None, touch=False, init=None):  # noqa: F811
     """ The console at `url` (BOOT + query), or inside an iframe on another
     origin when frame_allow is given ('' = no permission). Returns (ctx,
     page, frame) where frame is the console's own frame. """
     html = PAGE.read_text()
-    ctx = browser.new_context(viewport=dict(width=1024, height=600))
+    ctx = browser.new_context(viewport=dict(width=1024, height=600),
+                              **(dict(has_touch=True, is_mobile=True) if touch else {}))
+    if init:
+        ctx.add_init_script(init)
     page = ctx.new_page()
 
     def route(r):
@@ -85,5 +89,54 @@ def test_a_frame_with_the_fullscreen_permission_shows_it_and_one_without_does_no
     ctx, page, frame = _open(browser, url, frame_allow='')
     try:
         assert _hidden(frame)                     # a button that cannot work is not offered
+    finally:
+        ctx.close()
+
+
+
+# Records orientation.lock calls (headless Chromium cannot lock for real)
+LOCK_SPY = """
+window.__locks = [];
+if (screen.orientation) screen.orientation.lock = (o) => { window.__locks.push(o); return Promise.resolve(); };
+"""
+
+
+@pytest.mark.parametrize('touch, locks', [(True, ['landscape']), (False, [])])
+def test_a_touch_screen_asks_for_landscape_and_a_mouse_does_not(browser, touch, locks):  # noqa: F811
+    ctx, page, frame = _open(browser, BOOT + '?theme=night&tabs=1&fullscreen=1', touch=touch, init=LOCK_SPY)
+    try:
+        assert frame.evaluate('matchMedia("(pointer: coarse)").matches') is touch
+        frame.locator('#fsbtn').click()
+        frame.wait_for_function('document.fullscreenElement === document.documentElement')
+        frame.wait_for_timeout(100)
+        assert frame.evaluate('window.__locks') == locks
+    finally:
+        ctx.close()
+
+
+def test_a_refused_request_leaves_the_button_as_it_was(browser):  # noqa: F811
+    refuse = 'Element.prototype.requestFullscreen = function () { return Promise.reject(new TypeError("denied")); };'
+    errors = []
+    ctx, page, frame = _open(browser, BOOT + '?theme=night&tabs=1&fullscreen=1', init=refuse)
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    try:
+        btn = frame.locator('#fsbtn')
+        btn.click()
+        frame.wait_for_timeout(200)
+        assert btn.inner_text().lower() == 'full screen' and btn.get_attribute('aria-pressed') == 'false'
+        assert errors == []
+    finally:
+        ctx.close()
+
+
+def test_leaving_full_screen_another_way_resets_the_button(browser):  # noqa: F811
+    ctx, page, frame = _open(browser, BOOT + '?theme=night&tabs=1&fullscreen=1')
+    try:
+        btn = frame.locator('#fsbtn')
+        btn.click()
+        frame.wait_for_function('document.getElementById("fsbtn").getAttribute("aria-pressed") === "true"')
+        frame.evaluate('document.exitFullscreen()')                   # Esc, or the system's own control
+        frame.wait_for_function('document.getElementById("fsbtn").getAttribute("aria-pressed") === "false"')
+        assert btn.inner_text().lower() == 'full screen'
     finally:
         ctx.close()

@@ -44,7 +44,7 @@ def js_var(name):
 PRELUDE = '\n'.join(
     [js_function(n) for n in ('isNum', 'clamp', 'smooth', '_olKind', 'ddWindFromKmh', 'ddWindLabel', 'ddGustText',
                               'ddInches', 'ddAmount', 'ddFallbackLede', 'ddDateParts', 'ddAgeText', 'ddEsc',
-                              'ddValidDoc', 'ddDayOf', 'ddStrip', 'ddRow', 'ddDayAlerts', 'ddAlertRefs', 'ddAlertsHTML')]
+                              'ddValidDoc', 'ddRows', 'ddDayOf', 'ddStrip', 'ddRow', 'ddDayAlerts', 'ddAlertRefs', 'ddAlertsHTML')]
     + [js_var(n) for n in ('DD_MS', 'DD_WINDY_KMH', 'DD_WORD', 'DD_DAYS', 'DD_MONTHS', 'DD_TONE')])
 
 
@@ -158,7 +158,7 @@ console.log(JSON.stringify(out));
 ''')
     assert got == {
         'windyRain': 'Rain, about 0.60 in, with gusts to 38 mph.',
-        'metric': 'Snow, about 12.0 mm.',              # a cm console: the band's own mm
+        'metric': 'Snow, about 12.0 mm of water.',     # a cm console: the band's own mm, named as water
         'clear': 'Clear.',
         'windy': 'Windy, gusts to 27 kts.',
         'storm': 'Thunderstorms, about 0.30 in.',
