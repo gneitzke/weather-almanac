@@ -2419,7 +2419,11 @@
   var baroGraph = {};
   (function () {
     var svg = $("barograph");
-    var geo = { X0: 6, X1: 244, YT: 6, YB: 32 };                   /* plot area; caption below */
+    /* Every glyph stays inside the 42-unit viewBox (the svg clips at its edge):
+       0..12 is the high label's band (10.5px digits, ink ~6.8 tall, baseline
+       4 above the crest), the trace runs YT..YB, and the captions' 11px caps
+       sit on baseline 41.5 (ink ~34.2..41.6), clear of the NOW dot (r 3.2). */
+    var geo = { X0: 6, X1: 244, YT: 12, YB: 30.5, CAP: 41.5 };
     baroGraph.svg = svg; baroGraph.geo = geo;
     baroGraph.base = el("line", { class: "bg-base", x1: geo.X0, y1: geo.YB, x2: geo.X1, y2: geo.YB }, svg);
     baroGraph.area = el("path", { class: "bg-area", d: "" }, svg);
@@ -2428,8 +2432,8 @@
     baroGraph.dot  = el("circle", { class: "bg-dot",      r: 3.2, cx: geo.X1, cy: geo.YB }, svg);
     baroGraph.hi   = el("text", { class: "bg-ext", "text-anchor": "middle" }, svg);   /* 24h high on the crest */
     baroGraph.lo   = el("text", { class: "bg-ext", "text-anchor": "middle" }, svg);   /* 24h low on the trough */
-    el("text", { class: "bg-cap", x: geo.X0, y: 43, "text-anchor": "start" }, svg).textContent = "−24H";
-    el("text", { class: "bg-cap", x: geo.X1, y: 43, "text-anchor": "end" }, svg).textContent = "NOW";
+    el("text", { class: "bg-cap", x: geo.X0, y: geo.CAP, "text-anchor": "start" }, svg).textContent = "−24H";
+    el("text", { class: "bg-cap", x: geo.X1, y: geo.CAP, "text-anchor": "end" }, svg).textContent = "NOW";
   })();
 
   /* pressure arrives in the station's unit; the zone bar's engraved scale and
@@ -2452,7 +2456,13 @@
     if (n < 3) { g.svg.style.display = "none"; return; }
     var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
     var mb = slpToMb(data.slpUnit), places = mb > 20 ? 2 : 1;   /* inHg reads 29.85; mb/mmHg one decimal */
-    var pad = Math.max(0.6 / mb, (hi - lo) * 0.18); lo -= pad; hi += pad;
+    /* The crest sits exactly at YT, so the high label always has its band
+       above it (padding the top instead put a big swing's crest under the
+       label). A span floor of 1.2 mb, centred, keeps a flat day's small wiggle
+       from being stretched to full height; the trough gets 10% air above the
+       baseline. */
+    var span = Math.max(hi - lo, 1.2 / mb), extra = (span - (hi - lo)) / 2;
+    hi += extra; lo -= extra; lo -= span * 0.10;
     /* position samples by their own epoch against a wall-clock 24h window, not
        by array index — a short history occupies only the covered slice of the
        axis (the rest stays blank) and a stale final sample stops short of the
@@ -2472,7 +2482,7 @@
     var iMax = 0, iMin = 0;
     for (var m = 1; m < n; m++) { if (vals[m] > vals[iMax]) iMax = m; if (vals[m] < vals[iMin]) iMin = m; }
     g.hi.setAttribute("x", clamp(X(times[iMax]), 20, geo.X1 - 20).toFixed(1));
-    g.hi.setAttribute("y", Math.max(9, Y(vals[iMax]) - 4).toFixed(1));
+    g.hi.setAttribute("y", (Y(vals[iMax]) - 4).toFixed(1));            /* >= YT - 4 = 8: ink from ~1.2 */
     g.hi.textContent = vals[iMax].toFixed(places);
     g.hi.style.opacity = (n - 1 - iMax) <= 2 ? "0" : "1";
     /* low label sits ABOVE its trough, not below — otherwise a trough near the
@@ -3843,7 +3853,14 @@
         else if (ox > 288) { lx = 349; la = "end"; }
         lbl(lx, 100, la, o.T.toFixed(1) + "° · " + (data.obsLowTime || ""));
       } else {
-        lbl(ox - 5, oy - 6, "end", o.T.toFixed(1) + "° · " + (data.obsHighTime || ""));
+        /* up and to the left of the peak; a peak near the left edge (a day
+           that has only cooled since midnight) would push the whole label off
+           the chart, so it reads to the right of the point instead */
+        var ht = lbl(ox - 5, oy - 6, "end", o.T.toFixed(1) + "° · " + (data.obsHighTime || ""));
+        if (boxOf(ht)[0] < 1) {
+          ht.setAttribute("x", (ox + 6).toFixed(1));
+          ht.setAttribute("text-anchor", "start");
+        }
       }
     });
 
