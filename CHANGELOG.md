@@ -4,6 +4,17 @@ Changes in Weather Almanac, newest first. The upstream WeatherFlow
 PiConsole keeps its own release notes; entries under **Core** below are fixes
 to shared upstream code that the classic console benefits from too.
 
+## 2026-12-01
+
+### Kiosk
+- **The engine's memory stops creeping.** Once the Level III scan cache fills
+  (about 100 minutes), each replaced scan left a hole in glibc's main heap that
+  it could not give back, so the engine grew for hours. The launcher now starts
+  the engine with `MALLOC_MMAP_THRESHOLD_=131072`, which gives each scan its own
+  mapping that is freed whole. In a 4-hour side-by-side run the engine held at
+  about 125 MiB against 153 MiB without it. Takes effect on the next engine
+  start after updating.
+
 ## 2026-10-09
 
 ### Radar

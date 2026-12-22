@@ -86,6 +86,15 @@ rotate_engine_log data-stale
     assert '>>"$ENGINE_LOG" 2>&1 &' in src
 
 
+def test_engine_starts_with_a_fixed_mmap_threshold():
+    # glibc reads MALLOC_MMAP_THRESHOLD_ only at process start, so it has to be
+    # on the engine's own command line. Without it, replaced radar scans leave
+    # holes in the main heap and the engine's memory creeps for hours.
+    src = SCRIPT.read_text()
+    start = src.index('launch_engine(){'); end = src.index('\n}\n', start)
+    assert 'MALLOC_MMAP_THRESHOLD_=131072 "$PY" main.py' in src[start:end]
+
+
 def test_no_dead_menu_button_on_the_touch_panel():
     for page in ('design/almanac/console_live.html', 'design/almanac/console.html'):
         assert '<button class="tab dim">Menu</button>' not in Path(page).read_text()
