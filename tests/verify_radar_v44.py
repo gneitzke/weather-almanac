@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
-from tests.verify_radar_headless import AUDIT, radar_server, tile_png
+from tests.verify_radar_headless import AUDIT, radar_server
 from tests.verify_radar_v45 import acquisition_pixels
 
 
@@ -50,8 +50,11 @@ def verify(browser, server, theme, output):
     steps, holds = [], []
     for a, b in zip(playback['transitions'], playback['transitions'][1:]):
         (holds if a['stamp'] == playback['newest'] else steps).append(b['start']-a['start'])
-    assert steps and all(abs(step-350) <= 12 for step in steps), steps
-    assert holds and all(abs(h-1100) <= 10 for h in holds), holds
+    # Each deadline is measured from the frame that painted the step (258b868),
+    # so a step is never early and lands at most one 60 Hz frame late.
+    frame = 1000/60+.5
+    assert steps and all(349.5 <= step <= 350+frame for step in steps), steps
+    assert holds and all(1099.5 <= h <= 1100+frame for h in holds), holds
     assert playback['memory'] <= 40*1024*1024 and playback['observedMemory'] <= 40*1024*1024
     # Pixel oracle: two disjoint translucent echoes must each have half their
     # scan alpha at 60ms; overlapping returns retain alpha, not source-over dimming.
@@ -72,45 +75,15 @@ def verify(browser, server, theme, output):
     reduced = page.evaluate('({blends:v44.blends.length,newest:radarView.current===radarView.good})')
     assert reduced == dict(blends=0, newest=True), reduced
     page.emulate_media(reduced_motion='no-preference')
-    # Real source switch with all KATX requests delayed, KOTX arriving first.
-    raw = tile_png()
-    delayed = {'yes': True}
-    def site_tile(route):
-        if '/KATX/' in route.request.url and delayed['yes']:
-            route.fulfill(status=503, body=b'fixture: nearest scan delayed')
-        else:
-            route.fulfill(status=200, content_type='image/png', body=raw)
-    page.route('**/radar/t/*/iem-nexrad-n0b/**', site_tile)
-    switch_payload={'data':server.data}
-    page.route('**/wx.json*', lambda route: route.fulfill(status=200, content_type='application/json', body=json.dumps(switch_payload['data'])))
-    switched = page.evaluate('''()=>{
-      radarCameraSet({...radarView.data.center,zoom:7});radarSettle();radarView.paused=true;
-      const r=structuredClone(radarView.data);r.sourceId='iem-nexrad-n0b';r.sourceMode='site';r.siteId='KATX';r.zoomMin=7;r.zoomMax=10;
-      r.sites=['KOTX','KATX'].map(id=>({...radarSiteTable.find(s=>s.id===id),contributing:true,reporting:true}));
-      r.tiles.frames.forEach(f=>{f.siteScans=r.sites.map(s=>({id:s.id,ts:f.ts}));f.levels={'7':false}});
-      const tiles=radarTileSet(radarCamera,7),xs=tiles.map(t=>t.x),ys=tiles.map(t=>t.y),g={x0:Math.min(...xs),y0:Math.min(...ys),w:Math.max(...xs)-Math.min(...xs)+1,h:Math.max(...ys)-Math.min(...ys)+1};
-      r.tiles.z=7;r.tiles.grid=g;r.tiles.newest.expectedMask=((1n<<BigInt(g.w*g.h))-1n).toString(16);r.tiles.newest.mask=r.tiles.newest.expectedMask;
-      renderRadar({radar:r});return r;
-    }''')
-    switch_payload['data']={**server.data,'radar':switched}
-    page.wait_for_function("radarView.data.sourceMode==='site' && radarView.current.drawnSites?.some(s=>s.id==='KOTX')")
-    page.wait_for_timeout(700)
-    switch = page.evaluate('({caption:document.getElementById("rad-src-cap").textContent,read:document.getElementById("rad-frame-time").textContent,sites:radarView.current.drawnSites})')
-    assert switch['caption'].startswith('Camano Island radar') and 'KATX loading' in switch['caption'] and 'timeline' not in switch['caption'], switch
-    assert all(s['id'] != 'KATX' for s in switch['sites']), switch
-    page.screenshot(path=str(output/f'delayed-nearest-{theme}.png'))
-    delayed['yes']=False
-    page.wait_for_timeout(2100)
-    page.evaluate('radarQueueTiles()')
-    page.wait_for_function("radarView.current.drawnSites?.some(s=>s.id==='KATX') && !document.getElementById('rad-src-cap').textContent.includes('KATX loading')")
-    recovery = page.locator('#rad-src-cap').inner_text()
-    assert recovery.startswith('Camano Island radar'), recovery
+    # The delayed-nearest-site switch that used to follow is retired: a site
+    # switch is staged until its frames are whole (99d6bed, d7b83d3), so the
+    # neighbour is never drawn alone; verify_radar_v57_browser and v57 cover it.
     acquisition = acquisition_pixels(page, theme, output)
     assert not errors, errors
     times = sorted(b['ms'] for b in playback['blends'])
     result = dict(theme=theme, intervalMs=sum(steps)/len(steps), steps=steps, holds=holds,
                   blendDraws=2, blendCostMs=dict(median=times[len(times)//2], p95=times[int(len(times)*.95)], max=max(times)),
-                  middle=middle, pixelBlend=pixel_blend, reduced=reduced, rainviewer=rainviewer, switch=switch, recovery=recovery, acquisition=acquisition,
+                  middle=middle, pixelBlend=pixel_blend, reduced=reduced, rainviewer=rainviewer, acquisition=acquisition,
                   playbackFetches=0, playbackDecodes=0, memory=playback['memory'], observedMemory=playback['observedMemory'])
     (output/f'v44-{theme}.json').write_text(json.dumps(result, indent=2))
     print('V4.4', json.dumps(result), flush=True)

@@ -90,7 +90,7 @@ def context_page(browser, server, theme):
 
 
 def main():
-    output = Path('/private/tmp/radar-v59-headless');output.mkdir(exist_ok=True)
+    output = Path('/tmp/radar-v59-headless');output.mkdir(exist_ok=True)
     results = []
     with radar_server() as server, sync_playwright() as p:
         browser=p.chromium.launch(headless=True,args=['--disable-gpu'])

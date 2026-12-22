@@ -24,7 +24,10 @@ def verify(browser, server, theme, output):
     context.route('**/*',lambda route:route.continue_() if route.request.url.startswith(server.url+'/') else route.abort())
     page=context.new_page();errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
     page.goto(server.url+'/?tabs=1&theme='+theme);page.locator('.tab[data-screen="s-radar"]').click()
-    page.wait_for_function('radarReady().length===8 && radarIntent.owned')
+    page.wait_for_function('radarReady().length===8 && radarIntent.writable===true')
+    # A page owns the camera only after a user action (78bd36e): loading is not one.
+    page.wait_for_timeout(2500)
+    assert not page.evaluate('radarIntent.owned')
     evidence={}
     # Two immediate presses accumulate from target; a true no-op retains bitmaps.
     evidence['noop']=page.evaluate('''()=>{var old=radarView.loaded.map(f=>f.bitmap);radarSettle();return old.every((b,i)=>radarView.loaded[i].bitmap===b);}''')
@@ -33,14 +36,21 @@ def verify(browser, server, theme, output):
     assert page.evaluate('radarGesture.animation.target.zoom')==6
     page.wait_for_function('radarGesture.state==="idle" && radarCamera.zoom===6')
     page.evaluate('radarZoomChange(2)');page.wait_for_function('radarGesture.state==="idle" && radarCamera.zoom===8')
+    # The settled zoom is the user action that takes ownership.
+    page.wait_for_function('radarIntent.owned')
     page.wait_for_function('radarReady().length===8')
+    # Let the zoom's own tile work finish, so only the Auto settle can touch a plate.
+    page.wait_for_function('!radarIntent.ready&&!radarJobs.size&&!radarTileQueue.length&&!radarView.holdingWindow&&!radarView.pendingSource',timeout=60000)
     # Auto is policy even when its resolved camera is identical. Neither a
     # policy-only settle nor durable persistence should discard decoded frames.
     evidence['autoNoop']=page.evaluate('''async()=>{radarView.data.zoomAutoLevel=8;var old=radarView.loaded.map(f=>f.bitmap);radarZoomChange(0);await new Promise(r=>setTimeout(r,250));return radarZoom.auto&&old.every((b,i)=>radarView.loaded[i].bitmap===b);}''')
     assert evidence['autoNoop']
     page.wait_for_function('!radarIntent.ready')
     server.module._camera_persist_timer.join(2)
-    assert (server.root/'radar_zoom').read_text().strip()=='auto'
+    # The timer hands the preference to serve.py's one writer thread (4a8eddd).
+    marker=server.root/'radar_zoom';until=time.monotonic()+5
+    while marker.read_text().strip()!='auto' and time.monotonic()<until:page.wait_for_timeout(50)
+    assert marker.read_text().strip()=='auto',marker.read_text()
     # Four stuck geography headers occupy real shared admission slots. Polls
     # still report motion and consume payloads while those jobs are draining.
     page.evaluate('radarView.active=false;radarCancelJobs()')
@@ -76,7 +86,9 @@ def verify(browser, server, theme, output):
     old_session=page.evaluate('radarIntent.session')
     page.evaluate('sessionStorage.setItem("radarCamera",JSON.stringify({lat:48,lon:-123,zoom:5,auto:false}))')
     page.reload();page.locator('.tab[data-screen="s-radar"]').click()
-    page.wait_for_function('radarIntent.owned&&!radarIntent.ready')
+    # The reloaded page is a new session: it follows the last owner's view
+    # (zoom 8, Auto) instead of its stale session camera, and does not claim it.
+    page.wait_for_function('s=>radarIntent.owner===s&&!radarIntent.owned&&!radarIntent.ready',arg=old_session)
     assert page.evaluate('radarIntent.session')!=old_session
     assert page.evaluate('radarCamera.zoom===8&&radarZoom.auto')
     evidence['reloadPendingAuto']=True
@@ -106,7 +118,7 @@ def verify(browser, server, theme, output):
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--output-dir',type=Path,default=Path('/private/tmp/radar-v57-browser'));args=p.parse_args();args.output_dir.mkdir(parents=True,exist_ok=True)
+    p=argparse.ArgumentParser();p.add_argument('--output-dir',type=Path,default=Path('/tmp/radar-v57-browser'));args=p.parse_args();args.output_dir.mkdir(parents=True,exist_ok=True)
     with sync_playwright() as p:
         browser=p.chromium.launch(headless=True,args=['--disable-gpu'])
         for theme in ('paper','night'):

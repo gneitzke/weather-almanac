@@ -3076,13 +3076,12 @@ paint, memory and GPU information. It restores the original camera afterward.
 The GPU-enabled Pi measurements, not development-machine timings, decide the
 4ms performance target. Renderer generation likewise needs Pi median/p95 evidence.
 
-The v4.7 regression runner (`tests/verify_radar_v47.py`) uses only a 127.0.0.1
-fixture server. In both themes it verifies zero-fetch same-stamp truncation,
-bitmap lifetime and identity/expiry boundaries, then holds new-scan native HTTP
-responses for 25 seconds and prints loaded/ready/read once per second. The eight
-retained scans keep cycling and the new scan joins at a later wrap. Engine tests
-(`tests/test_radar_v47.py`) inspect the first and every partial publish for warm
-MRMS and per-site windows, including primary-deadline exit and retry.
+The v4.7 browser runner was retired: it required every identity change to close
+the old plates at once, which the retained window (d7b83d3) replaced by keeping
+them until the new view decodes. `tests/verify_radar_v49.py` covers a loop that
+keeps playing while a scan fetch is slow. Engine tests (`tests/test_radar_v47.py`)
+inspect the first and every partial publish for warm MRMS and per-site windows,
+including primary-deadline exit and retry.
 
 ### Radar v5.9 local verification
 

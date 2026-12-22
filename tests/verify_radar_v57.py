@@ -49,6 +49,7 @@ def verify(browser, server, origin, patch, theme, output, flaky, cold=False, sit
     origin.response=response;origin.delay=.015
     origin.behavior=lambda path,n: 'hang' if flaky and ('/tile/' in path or '/site/' in path) and n==1 and int(hashlib.sha256(path.encode()).hexdigest()[:8],16)%10<3 else 'normal'
     (server.root/'radar_zoom').write_text('8');(server.root/'radar_viewed').write_text(str(time.time()))
+    if not cold:(server.root/'radar_viewing').write_text(json.dumps(dict(since=time.time(),last=time.time())))
     # Auto is the only source policy and a source changes only with a settled zoom.
     # Pin its verdict to zoom (site at 9+, no coverage evidence needed) so the
     # Region zoom steps stay Region and zoom 9 <-> 8 is the source switch.
@@ -56,6 +57,9 @@ def verify(browser, server, origin, patch, theme, output, flaky, cold=False, sit
         zoom=ctx['desired'] if ctx['desired'] is not None else ctx['auto_zoom']
         return 'site' if site_ok and zoom>=9 else 'mosaic'
     patch.setattr(radar_engine.RadarEngine,'_auto_source',verdict)
+    # The loopback origin serves IEM tiles only, never NOAA Level III: keep the
+    # engine from fetching Level III at all (it reports the fallback instead).
+    patch.setattr(radar_engine.RadarEngine,'_level3_down',lambda self:True)
     app=SimpleNamespace(config=make_config(Station={'Latitude':'47.61','Longitude':'-122.33'}),obsParser=SimpleNamespace(api_data={}))
     e=ae.AlmanacEmitter(SimpleNamespace(app=app,Obs={},Met={},Astro={},Sager={}),output_path=str(server.root/'wx.json'))
     publications=[];logs=[]
@@ -71,11 +75,16 @@ def verify(browser, server, origin, patch, theme, output, flaky, cold=False, sit
     context.route('**/*',lambda route:route.continue_() if route.request.url.startswith(server.url+'/') else route.abort())
     page=context.new_page();errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
     rows=[];last_tick=time.monotonic()
+    def viewing():
+        # The panel's Radar tab reports itself open (serve.py's radar_viewing):
+        # the engine's live tier. It lapses after 60 s without a report.
+        if not cold:(server.root/'radar_viewing').write_text(json.dumps(dict(since=time.time(),last=time.time())))
+    viewing()
     def tick():
         nonlocal last_tick
-        e.radar._check_zoom();now=time.monotonic();clock.advance(now-last_tick);last_tick=now;page.wait_for_timeout(50)
+        viewing();e.radar._check_zoom();now=time.monotonic();clock.advance(now-last_tick);last_tick=now;page.wait_for_timeout(50)
     def state():
-        return page.evaluate('''({elapsed:performance.now()-(window.v57Tap??performance.now()),camera:radarCamera,source:radarView.data?.sourceId,ready:radarReady().length,stamp:radarView.current?.stamp,bitmap:!!radarView.current?.bitmap,pending:!!radarView.pendingSource,caption:document.getElementById('rad-src-cap').textContent,read:document.getElementById('rad-frame-time').textContent,note:document.getElementById('rad-note').textContent,switch:radarSwitch,owned:radarIntent.owned})''')
+        return page.evaluate('''({elapsed:performance.now()-(window.v57Tap??performance.now()),camera:radarCamera,source:radarView.data?.sourceId,ready:radarReady().length,stamp:radarView.current?.stamp,bitmap:!!radarView.current?.bitmap,pending:!!radarView.pendingSource,caption:document.getElementById('rad-src-cap').textContent,read:document.getElementById('rad-frame-time').textContent,note:document.getElementById('rad-note').textContent,switch:radarSwitch,owned:radarIntent.owned,retryReason:radarView.refresh?.retryReason??null,nextRetry:radarView.refresh?.nextRetry??null})''')
     try:
         page.goto(server.url+'/?tabs=1&theme='+theme);page.locator('.tab[data-screen="s-radar"]').click()
         end=time.monotonic()+80
@@ -83,8 +92,10 @@ def verify(browser, server, origin, patch, theme, output, flaky, cold=False, sit
             if cold:page.wait_for_timeout(50)
             else:tick()
             r=state()
-            if r['ready']>=4 and r['owned']:break
-        assert r['ready']>=4, r
+            if r['ready']>=4:break
+        # A page owns the camera only after a user action (78bd36e); the first
+        # zoom step below is that action.
+        assert r['ready']>=4 and not r['owned'], r
         steps=[('zoom',7),('zoom',6),('zoom',7),('zoom',8),('zoom',9),('zoom',8),('zoom',9),('zoom',8)]
         if cold:steps=[('zoom',9),('zoom',8)]
         for kind,value in steps:
@@ -108,7 +119,17 @@ def verify(browser, server, origin, patch, theme, output, flaky, cold=False, sit
                 if r['elapsed']>=20 and retry is None and (r['switch'] and r['switch'].get('overdue') or r['elapsed']>=20.1):
                     retry=r
                     assert r['switch'] and r['switch'].get('overdue'), r
-                    assert 'Retry' in r['caption']+r['note']+r['read'] or r['caption'].startswith('Updating view'), r
+                    # The old loop keeps playing and the screen names the switch in
+                    # progress: the caption says "Switching to X · showing Y" (e60043d;
+                    # a budget wait is otherwise silent, f7d54c2), or, when the caption
+                    # carries a Level III fallback (IEM site tiles are a fallback since
+                    # c5afd5d), the note says the new view is sharpening. Anything else
+                    # overdue must say Retry or Updating view.
+                    target_name='Camano Island radar' if expected_mode=='iem-nexrad-n0b' else 'Region'
+                    switching=r['caption'].startswith('Switching to '+target_name+' · showing ')
+                    sharpening=' · showing IEM tiles' in r['caption'] and r['note'].startswith('Playing previous view · sharpening ')
+                    pacing=(switching or sharpening) and r['bitmap'] and r['ready']>=4
+                    assert pacing or 'Retry' in r['caption']+r['note']+r['read'] or r['caption'].startswith('Updating view'), r
             assert first and r['stamp']!=first[0], dict(step=(kind,value),last=r,health=e.radar._health_payload())
             assert r['elapsed']<20 or retry is not None
             if cold:assert r['elapsed']<20, dict(step=(kind,value),last=r)
@@ -144,7 +165,7 @@ def run(args):
     print('RADAR V5.7 SWITCH CONTRACT PASS: paper + night',flush=True)
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--output-dir',type=Path,default=Path('/private/tmp/radar-v57-harness'));parser.add_argument('--flaky',action='store_true');parser.add_argument('--cold-switch',action='store_true');parser.add_argument('--sites',type=int,choices=[2,4],default=2);args=parser.parse_args();args.output_dir.mkdir(parents=True,exist_ok=True)
+    parser=argparse.ArgumentParser();parser.add_argument('--output-dir',type=Path,default=Path('/tmp/radar-v57-harness'));parser.add_argument('--flaky',action='store_true');parser.add_argument('--cold-switch',action='store_true');parser.add_argument('--sites',type=int,choices=[2,4],default=2);args=parser.parse_args();args.output_dir.mkdir(parents=True,exist_ok=True)
     run(args)
 
 if __name__=='__main__':main()

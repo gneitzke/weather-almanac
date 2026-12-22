@@ -11,7 +11,7 @@ from tests.test_radar_v32 import indexed
 from lib import almanac_emit as ae, radar_palette as rp
 from lib import radar_engine
 
-OUT=Path('/private/tmp/radar-v54-headless')
+OUT=Path('/tmp/radar-v54-headless')
 
 
 def check(page,theme):
@@ -38,18 +38,25 @@ def check(page,theme):
         legend=rp._RADAR_DISPLAY_RAMP if site else rp._RADAR_RAMP
         page.evaluate('''({legend,site})=>{radarView.data.legend=legend;radarView.data.sourceId=site?'iem-nexrad-n0b':'iem-mrms-lcref';radarView.legendKey=null;radarLegendRender();}''',dict(legend=legend,site=site))
         bands=page.locator('#rad-ramp i').evaluate_all('es=>es.map(e=>({width:e.getBoundingClientRect().width,bg:getComputedStyle(e).backgroundImage}))')
-        starts=['rgb(118, 163, 138), rgb(80, 149, 108)','rgb(67, 164, 102), rgb(53, 152, 88)','rgb(38, 172, 80), rgb(22, 127, 52)']
-        for band,expected in zip(bands[int(site):],starts):assert band['bg']=='linear-gradient(90deg, '+expected+')'
-        span=70 if site else 65
+        # Ramp v3 greens (42ef549). Site draws from the 15 dBZ display floor, so its
+        # first band starts halfway along the 10-20 gradient; the grey clear-air
+        # band that used to lead the site legend is gone.
+        rgb=lambda c:'rgb(%d, %d, %d)'%tuple(c)
+        hexes=[('#89AB92','#43A05D'),('#43A05D','#209143'),('#088A34','#11672D')]
+        starts=[[bytes.fromhex(a[1:]),bytes.fromhex(b[1:])] for a,b in hexes]
+        if site:starts[0][0]=[round(a+(b-a)*.5) for a,b in zip(*starts[0])]
+        assert len(bands)==len(legend['bands'])
+        for band,(a,b) in zip(bands,starts):assert band['bg']=='linear-gradient(90deg, '+rgb(a)+', '+rgb(b)+')',(site,band['bg'])
+        span=75-legend['floorDbz'];assert legend['floorDbz']==(15 if site else 10)
         assert all(abs(b['width']-372*(v['hi']-v['lo'])/span)<1 for b,v in zip(bands,legend['bands']))
         ticks=page.locator('.rad-tick').evaluate_all('es=>es.map(e=>[e.textContent,parseFloat(e.style.left)])')
-        labels=[5,10,20,30,40,50,60,70] if site else [10,20,30,40,50,60,70]
+        labels=[15,20,30,40,50,60,70] if site else [10,20,30,40,50,60,70]
         assert [t[0] for t in ticks]==[str(v) for v in labels]
         assert all(abs(t[1]-372*(v-legend['floorDbz'])/span)<1 for t,v in zip(ticks,labels))
         # Sample actual screenshot pixels inside each new gradient, not just CSS.
         screenshot=Image.open(io.BytesIO(page.locator('#rad-ramp').screenshot())).convert('RGB')
-        offset=372*5/70 if site else 0
-        for v in legend['bands'][int(site):int(site)+3]:
+        offset=0
+        for v in legend['bands'][:3]:
             width=372*(v['hi']-v['lo'])/span
             for fraction in (.25,.5,.75):
                 x=round(offset+width*fraction)
