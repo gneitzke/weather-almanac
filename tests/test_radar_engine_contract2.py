@@ -208,6 +208,7 @@ def _seeded_emitter(make_emitter, monkeypatch):
     emitter._alerts_result = ae._AlertsResult(None, (), FIXED_NOW - 90)
     emitter._ver_result = ae._VerResult(False, 'v1.0', 'v1.0')
     emitter.radar._cache_ready.set()
+    emitter.radar._engine_id = '0badcafe'                 # random per run of the engine
     # Snapshotting diagnostics must not start the native ledger's asynchronous
     # writer; the fixture deliberately represents a clean empty ledger instead.
     monkeypatch.setattr(emitter.radar._native_budget, 'snapshot',

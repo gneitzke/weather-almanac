@@ -82,6 +82,7 @@ FAST_SEC = 90            # weather nearby, a warning near the station, or someon
 SLOW_SEC = 900           # otherwise: the station alert strip's own 15-minute cadence
 TICK_SEC = 15            # how often the emitter asks whether a fetch is due
 RETRY_BASE_SEC = 120     # first retry after a failure, doubling ...
+LOCAL_RETRY_SEC = 60     # our own network is down: nothing at the server to spare, so keep asking
 BACKOFF_MAX_SEC = 1800   # ... to at most 30 minutes; Retry-After is honoured within it
 FETCH_DEADLINE_SEC = 20  # one fetch end to end: DNS, connect, TLS, request, every body read, a retry
 STALE_GRACE_SEC = 60     # a due refresh lands within a tick + the fetch deadline + an emit
@@ -837,6 +838,8 @@ class Tracker:
         self.planned = None        # cadence (s) the last successful attempt was scheduled under
         self._attempt_interval = None
         self.failures = 0
+        self._local_failures = 0   # the part of the streak the server had no hand in: kept out of the backoff
+        self._local = False        # the last failure never left this machine's network
         self.retry_after = None    # server-requested earliest retry (epoch)
         self.etag = None
         self.query = None          # the URL the last good answer was for
@@ -853,8 +856,13 @@ class Tracker:
             if self.attempted is None:
                 return now
             if self.failures:
-                # 2, 4, 8, 16, then every 30 minutes, whatever the cadence
-                due = self.attempted + min(BACKOFF_MAX_SEC, RETRY_BASE_SEC * 2 ** (self.failures - 1))
+                # Our own network (no DNS, no route): every minute, so warnings
+                # are back within a minute of the link, not after a backoff
+                # meant to spare a struggling server.
+                if self._local:
+                    return self.attempted + LOCAL_RETRY_SEC
+                # The server: 2, 4, 8, 16, then every 30 minutes, whatever the cadence
+                due = self.attempted + min(BACKOFF_MAX_SEC, RETRY_BASE_SEC * 2 ** (self.failures - self._local_failures - 1))
                 if self.retry_after is not None:
                     due = max(due, min(self.retry_after, self.attempted + BACKOFF_MAX_SEC))
                 return due
@@ -875,12 +883,14 @@ class Tracker:
         with self._lock:
             self.items, self.fetched, self.attempted = [], now, now
             self.failures, self.retry_after, self.error, self.failed_at = 0, None, None, None
+            self._local_failures, self._local = 0, False
             self.coverage, self.query, self.etag = False, None, None
 
     def _success(self, now):
         self.fetched = self.attempted = now
         self.planned = self._attempt_interval or SLOW_SEC
         self.failures, self.retry_after, self.error, self.failed_at = 0, None, None, None
+        self._local_failures, self._local = 0, False
 
     def succeeded(self, now, items, query, etag=None):
         with self._lock:
@@ -892,10 +902,12 @@ class Tracker:
         with self._lock:
             self._success(now)
 
-    def failed(self, now, error, retry_after=None):
+    def failed(self, now, error, retry_after=None, local=False):
         with self._lock:
             self.attempted = self.failed_at = now
             self.failures += 1
+            self._local = bool(local)
+            self._local_failures += bool(local)
             self.error = str(error)[:200]
             self.retry_after = now + retry_after if retry_after else None
 

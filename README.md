@@ -216,7 +216,9 @@ also fill in, automatically and labelled, whenever Level III can't be reached.
 - A barometer zone bar (Stormy / Change / Fair / Dry) and a 24-hour pressure
   barograph labelled with the day's high and low.
 - Active US National Weather Service alerts in one strip below the masthead,
-  coloured by severity and collapsed to one line when several are active. The
+  coloured by severity and collapsed to one line when several are active, with a
+  count of the rest. It says when an alert ends, when it starts if it hasn't yet,
+  or "until further notice" when the Weather Service gives no end. The
   7-day outlook stays on screen during an alert, compressed to highs and bars,
   because a winter storm warning can run for days, exactly when the week ahead
   matters most.
@@ -260,7 +262,8 @@ also fill in, automatically and labelled, whenever Level III can't be reached.
   minute-to-minute wet/dry flips read as a swell and a settle.
 - A wind panel that resolves to one current reading, with a bolder compass.
 - Snow awareness: in freezing weather with snow forecast, a dry rain sensor reads
-  "Snow Likely" rather than "Currently Dry".
+  "Snow Likely" rather than "Currently Dry", and today's detail says the gauge
+  cannot feel snow instead of calling the morning dry.
 - Day and night: after sunset the Sun & Sky panel becomes Moon & Sky (phase,
   illumination, moonrise and moonset).
 - A storm-aware layout: while lightning is detected, the Lightning tile takes the
@@ -268,8 +271,9 @@ also fill in, automatically and labelled, whenever Level III can't be reached.
 - A forecast curve for today that starts at the current reading and blends onto
   the hourly forecast over the next few hours. The sensor is the better guide
   for the next hour or two; the model is better for the rest of the day. The
-  curve arrives at the model's own peak, labelled at its hour, which always
-  matches the printed HIGH. Without hourly data it draws nothing ahead rather
+  day's HIGH and LOW come from WeatherFlow and the hours from Open-Meteo, so the
+  hours are held inside the printed range: the curve, the outlook and the day
+  detail all give the same high. Without hourly data it draws nothing ahead rather
   than guess. The curve and the tint under it are coloured by temperature: blue
   at 32°F (0°C) and below, the text colour at 60°F, vermilion at 85°F and above.
   The colours are tied to those temperatures, not to the day's own range, so a
@@ -278,7 +282,10 @@ also fill in, automatically and labelled, whenever Level III can't be reached.
   the screen, and SILENT when the engine is fine but the station has stopped
   reporting. `/health` reports the same difference. Before the first frame ever
   arrives (a cold boot, or the engine down), every value reads "—" rather than a
-  sample number.
+  sample number. If the station goes quiet overnight, yesterday's rain, gust and
+  high are cleared rather than shown as today's.
+- Figures that stay in their columns in any unit: a 145 km/h gust, 112 mm of rain
+  or a 104° afternoon steps down in size instead of running into the next panel.
 
 Both extra data sources degrade quietly. Alerts come from the US National
 Weather Service, so outside the US the strip stays hidden. Air quality is

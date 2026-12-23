@@ -199,9 +199,9 @@ def test_hourly_and_rows_and_freshness_publish_together(make_emitter, monkeypatc
     mid_fetch = []
     shape = ae.AlmanacEmitter._fc_hourly_from
 
-    def observe(hourly, now, tz):
+    def observe(hourly, now, tz, offset=None):
         mid_fetch.append(emitter._build_payload())
-        return shape(hourly, now, tz)
+        return shape(hourly, now, tz, offset)
 
     monkeypatch.setattr(ae.AlmanacEmitter, '_fc_hourly_from', staticmethod(observe))
     emitter._do_forecast()

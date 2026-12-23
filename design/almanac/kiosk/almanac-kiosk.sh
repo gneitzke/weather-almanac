@@ -144,7 +144,16 @@ if [ ! -e "$RADAR_STATE/radar_native_bytes.json" ] && [ -f "$DATA_DIR/radar_nati
   cp "$DATA_DIR/radar_native_bytes.json" "$RADAR_STATE/radar_native_bytes.json"
 fi
 ln -sfn "$RADAR_STATE/radar_native_bytes.json" "$DATA_DIR/radar_native_bytes.json"
-cp -f "$APP/design/almanac/console_live.html" "$WEB/index.html"
+# Copy beside, then rename: a full card fails the copy and leaves the last good
+# page in place, where writing over it left half a page (its sample figures
+# showing, its script gone).
+cp -f "$APP/design/almanac/console_live.html" "$WEB/index.html.new"; page_copy=$?
+if [ "$page_copy" -eq 0 ]; then
+  mv -f "$WEB/index.html.new" "$WEB/index.html"
+else
+  echo "page copy failed (disk full?); keeping the previous page" >&2
+  rm -f "$WEB/index.html.new"
+fi
 ln -sf "$DATA" "$WEB/wx.json"
 
 # Bounded health probe. No -f: /health answers 503 with a {"status":"stale"}

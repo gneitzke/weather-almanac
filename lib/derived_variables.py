@@ -30,6 +30,14 @@ import pytz
 import time
 
 
+def _year_month(epoch, Tz):
+    """ (year, month) at the station. Comparing the month alone never sees
+    December end: 1 > 12 is false, and the yearly reset that would cover it is
+    skipped while no yearly total has loaded. """
+    moment = datetime.fromtimestamp(epoch, Tz)
+    return moment.year, moment.month
+
+
 def dew_point(out_temp, humidity):
 
     """ Calculate the dew point from the temperature and relative humidity
@@ -1004,7 +1012,7 @@ def strike_count(count, strike_count, device, api_data, config):
 
     # Else if the end of the month has passed, reset monthly lightning strike
     # count to zero
-    elif time_now.month > datetime.fromtimestamp(strike_count['month'][3], Tz).month:
+    elif (time_now.year, time_now.month) > _year_month(strike_count['month'][3], Tz):
         month_strikes = [count[0], 'count', count[0], time.time()]
 
     # Else, calculate current monthly lightning strike count
@@ -1321,7 +1329,7 @@ def rain_accumulation(minute_rain, daily_rain, rain_accum, device, api_data, con
 
     # Else if the end of the month has passed, reset monthly rain accumulation
     # to current daily rain accumulation
-    elif time_now.month > datetime.fromtimestamp(rain_accum['month'][3], Tz).month:
+    elif (time_now.year, time_now.month) > _year_month(rain_accum['month'][3], Tz):
         daily_accum = today_rain[0] if not today_rain[0] is None else 0
         month_rain  = [daily_accum, 'mm', 0, time.time()]
 

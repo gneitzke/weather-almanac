@@ -31,6 +31,7 @@ from kivy.clock  import Clock
 from collections import namedtuple
 from datetime import datetime, timedelta, timezone
 import json
+import math
 import os
 import re
 import threading
@@ -67,6 +68,11 @@ CARRY_WINDOW_SEC = 600     # ... and fills still-unfetched fields (forecast, AQI
 CARRY_SKIP = frozenset(('radar', 'alerts', 'alertCount', 'alertsAgeSec', 'alertsAsOf', 'alertsStale', 'fcDetailRev', 'alertSpans',
                         'ts', 'time', 'date', 'obsTs', 'obsAgeSec', 'carried',
                         'updateAvailable', 'latestVersion', 'currentVersion', 'perf'))
+# What the payload states about "today" (and rainYest, a day older once today's
+# is not known): measured figures that only mean something on their own date
+DAY_FIGURES = ('rainToday', 'rainYest', 'windMax', 'lightningToday', 'peakSun')
+OLD_DAY_SKIP = frozenset(DAY_FIGURES + ('obsLow', 'obsLowTime', 'obsHigh', 'obsHighTime', 'fcLow', 'fcHigh'))
+OBS_ROLLOVER_GRACE_SEC = 300
 HISTORY_REFRESH_SEC = 120  # today's station record behind the day-detail plate: re-read at most this often
 # The parser rebuilds api_data[device] on every accepted obs_st, on its own
 # thread, and sets '24Hrs' again only once its blocking REST call returns (or
@@ -297,6 +303,11 @@ _VER_NONE  = _VerResult(False, None, None)
 # EMITTER
 # ==============================================================================
 
+def _round_half_up(v):
+    """ The page's Math.round: 48.5 is 49 on both sides (round() gives 48). """
+    return int(math.floor(v + 0.5))
+
+
 class AlmanacEmitter:
     """ Periodically snapshots the console's live Obs/Astro/Met/Sager/System
     DictProperties into a flat JSON file for the almanac HTML overlay.
@@ -333,6 +344,7 @@ class AlmanacEmitter:
         self._carried = self._load_previous_payload()  # the last run's wx.json, republished until live data lands
         self._fc_detail_rev = None       # revision of the forecast.json this run last wrote
         self._fc_detail_warned = False
+        self._hist_intact = False      # _hist was read from the payload _hist_key names
         self._hist_key, self._hist_at, self._hist = None, 0.0, None   # today's station record (_today_history)
         self._hist_warned = False
 
@@ -417,7 +429,7 @@ class AlmanacEmitter:
             return None
         return data if isinstance(data, dict) and isinstance(data.get('obsTs'), (int, float)) else None
 
-    def _carry_forward(self, payload, now):
+    def _carry_forward(self, payload, now, now_local=None, tz=None):
         """ Fill still-null top-level fields from the previous run for the first
         CARRY_WINDOW_SEC after start, and while no live observation has arrived
         keep the previous obsTs so obsAgeSec is the REAL age: the page's
@@ -432,7 +444,12 @@ class AlmanacEmitter:
             self._carried = None
             return payload
         live = payload.get('obsTs') is not None
+        # yesterday's daily figures are not today's (the carried high and low
+        # were widened by yesterday's readings too)
+        old_day = now_local is not None and not self._same_station_day(carried['obsTs'], now_local, tz)
         for key, value in carried.items():
+            if old_day and key in OLD_DAY_SKIP:
+                continue
             if key in CARRY_SKIP or value is None or payload.get(key) is not None:
                 continue
             payload[key] = value
@@ -521,7 +538,8 @@ class AlmanacEmitter:
                 data = json.loads(resp.read().decode('utf-8'))
             tz = self._station_tz(config)
             days = self._fc_daily_from(data.get('daily') or {})
-            hours = self._fc_hourly_from(data.get('hourly') or {}, time.time(), tz)
+            hours = self._fc_hourly_from(data.get('hourly') or {}, time.time(), tz,
+                                         data.get('utc_offset_seconds'))
             detail = almanac_day_detail.parse(data, tz) if tz is not None else None
             # the band's amount, chance and gust from the same hours the plate
             # draws, over the true calendar day (Open-Meteo's daily figures are
@@ -589,7 +607,7 @@ class AlmanacEmitter:
         return out
 
     @staticmethod
-    def _fc_hourly_from(hourly, now, tz):
+    def _fc_hourly_from(hourly, now, tz, offset=None):
         """ Shape Open-Meteo's hourly temperature into the hero curve's forward
         trajectory: [[epoch_seconds, temp], ...] from the CURRENT station-local
         hour through the end of TOMORROW (48 points at most). Temperatures are
@@ -600,9 +618,16 @@ class AlmanacEmitter:
         Under timezone=auto the times come back local-naive, so the station tz
         is what turns them into epochs; without a tz there is no honest epoch to
         publish and the list stays empty (the console then draws no forecast
-        segment at all rather than one an hour out of place). Pure; never raises. """
+        segment at all rather than one an hour out of place).
+
+        offset is the response's utc_offset_seconds: Open-Meteo stamps EVERY
+        hour with the one offset in force at request time, so hours past a
+        daylight-saving change are an hour off the station's wall clock. With
+        it the epochs are exact and the wall clock is worked out from them.
+        Pure; never raises. """
         times = hourly.get('time') or []
         temps = hourly.get('temperature_2m') or []
+        offset = _num(offset)
         if tz is None:
             return []
         try:
@@ -613,6 +638,7 @@ class AlmanacEmitter:
         # tomorrow" a fixed number of hours away.
         first = ref.replace(minute=0, second=0, microsecond=0)
         last  = ref.date() + timedelta(days=1)
+        hour_start = now - ref.minute * 60 - ref.second - 1     # the station's own hour (half-hour zones too)
         out = []
         for t, v in zip(times, temps):
             v = _num(v)                               # _num: never raises on junk
@@ -624,6 +650,12 @@ class AlmanacEmitter:
                 continue
             if dt.tzinfo is not None:                 # not what timezone=auto sends; don't mix clocks
                 dt = dt.astimezone(tz).replace(tzinfo=None)
+            elif offset is not None:
+                epoch = dt.replace(tzinfo=timezone.utc).timestamp() - offset
+                dt = datetime.fromtimestamp(epoch, tz).replace(tzinfo=None)
+                if epoch >= hour_start and dt.date() <= last:
+                    out.append([int(round(epoch)), round(v, 1)])
+                continue
             if dt < first or dt.date() > last:
                 continue
             try:
@@ -799,6 +831,44 @@ class AlmanacEmitter:
         return fc_low, fc_high
 
     @staticmethod
+    def _hero_hourly(points, now_local, tz, fc_low, fc_high):
+        """ The hero curve's hours as published: [epoch, temp, wall], wall being
+        the station's clock hour counted from today's midnight (24 = the closing
+        one, 25.. = tomorrow). The page's axis is the clock, and on a daylight-
+        saving day elapsed time is an hour off it.
+
+        Today's hours are held inside the LOW/HIGH printed above the curve, the
+        rule the day plate already applies: those come from WeatherFlow, the
+        hours from Open-Meteo, and a curve reaching 45 under "High 43" is a
+        contradiction. Each limit applies only when WeatherFlow gave one (the
+        caller passes None otherwise): with its forecast missing, the printed
+        HIGH is merely the warmest reading so far, no ceiling for the afternoon.
+        Never raises. """
+        out = []
+        today = now_local.date()
+        for t, v in points or ():
+            wall = None
+            if tz is not None:
+                at = datetime.fromtimestamp(t, tz)
+                wall = round((at.date() - today).days * 24 + at.hour + at.minute / 60, 2)
+                if 0 <= wall <= 24:
+                    if fc_high is not None and v > fc_high:
+                        v = fc_high
+                    if fc_low is not None and v < fc_low:
+                        v = fc_low
+            out.append([t, v, wall])
+        return out
+
+    @staticmethod
+    def _same_station_day(epoch, now_local, tz):
+        """ Whether an observation belongs to today at the station. The core
+        rolls its daily figures over only when an observation ARRIVES, so a
+        station silent across midnight still holds yesterday's as "today". """
+        if epoch is None or tz is None:
+            return True
+        return datetime.fromtimestamp(epoch, tz).date() == now_local.date()
+
+    @staticmethod
     def _unify_today(fc_rows, fc_low, fc_high):
         """ The hero's LOW/HIGH come from WeatherFlow while the outlook band's
         rows come from Open-Meteo, and the two providers disagree by a degree
@@ -808,9 +878,9 @@ class AlmanacEmitter:
         for r in fc_rows:
             if r.get('today'):
                 if fc_low is not None:
-                    r['lo'] = int(round(fc_low))
+                    r['lo'] = _round_half_up(fc_low)
                 if fc_high is not None:
-                    r['hi'] = int(round(fc_high))
+                    r['hi'] = _round_half_up(fc_high)
                 lo, hi = r.get('lo'), r.get('hi')
                 if lo is not None and hi is not None and lo > hi:
                     r['lo'], r['hi'] = hi, lo
@@ -886,7 +956,7 @@ class AlmanacEmitter:
                 # Open-Meteo fallback: CAMS model, no token required
                 url = ('https://air-quality-api.open-meteo.com/v1/air-quality'
                        f'?latitude={lat}&longitude={lon}&current=us_aqi,pm2_5'
-                       '&hourly=us_aqi,pm2_5&forecast_days=1&timezone=auto')
+                       '&hourly=us_aqi,pm2_5&forecast_days=2&timezone=auto')   # the outlook reads 12 h ahead, past midnight
                 req = urllib.request.Request(url, headers={'User-Agent': 'WeatherAlmanac'})
                 with urllib.request.urlopen(req, timeout=25) as resp:
                     data = json.loads(resp.read().decode('utf-8'))
@@ -1131,11 +1201,12 @@ class AlmanacEmitter:
         reason = match.group(1).strip()
         return reason[:1].upper() + reason[1:]
 
-    def _process_alerts(self, feats, now, tz):
+    def _alert_groups(self, feats, now, tz):
         """ Raw NWS `properties` dicts -> the wx.json alert list: drop expired,
         classify by product level, COLLAPSE identical events (union of counties,
-        soonest end), sort by level then soonest end, cap the count. Pure given its
-        inputs (no network); never raises. """
+        soonest end), sort by level then soonest end. Every active type, uncapped:
+        alertCount is this list's length. Pure given its inputs (no network);
+        never raises. """
         style = _clock_style(getattr(getattr(self, 'app', None), 'config', {}) or {})
         groups = {}
         for prop in feats:
@@ -1143,6 +1214,10 @@ class AlmanacEmitter:
             expires = self._to_epoch(end)
             if expires is not None and expires < now:              # expired
                 continue
+            if (prop.get('messageType') or '').lower() == 'cancel' or (prop.get('status') or 'Actual').lower() != 'actual':
+                continue                                           # withdrawn, or a test message
+            onset = self._to_epoch(prop.get('onset'))
+            until = None if self._open_ended(prop) else expires
             event = prop.get('event') or 'Weather Alert'
             level, level_name = self._alert_level(event)
             key = event.strip().lower()                            # collapse only IDENTICAL products
@@ -1150,8 +1225,8 @@ class AlmanacEmitter:
                 'event': event, 'eventClass': self._event_class(event),
                 'level': level_name, 'tone': self._alert_tone(event, level), 'priority': level,
                 'short': self._extract_reason(prop.get('description')),
-                'onset': self._to_epoch(prop.get('onset')),
-                'until': expires, 'untilText': self._until_text(expires, tz, style),
+                'onset': onset,
+                'until': until, 'untilText': self._until_text(until, tz, style),
                 'headline': (prop.get('headline') or '')[:160],
                 '_areaset': self._split_counties(prop.get('areaDesc') or ''),
             }
@@ -1166,12 +1241,34 @@ class AlmanacEmitter:
                 if cand['until'] is not None and (group['until'] is None or cand['until'] < group['until']):
                     group['until'] = cand['until']
                     group['untilText'] = cand['untilText']
+                # in effect as soon as any of them is (no onset given: already)
+                group['onset'] = None if None in (group['onset'], onset) else min(group['onset'], onset)
         out = []
         for group in groups.values():
             group['areaShort'] = self._areas_short(group.pop('_areaset'))
+            # the whole phrase, the day plate's own wording: "until Wed 5 PM",
+            # "Fri 6 AM to 10 PM" (not begun yet), "until further notice"
+            group['whenText'] = self._span_text(group['onset'], group['until'], now, tz, style) if tz else None
             out.append(group)
         out.sort(key=lambda a: (-a['priority'], a['until'] if a['until'] is not None else 9e18))
-        return out[:ALERT_MAX]
+        return out
+
+    def _process_alerts(self, feats, now, tz):
+        """ The types the strip rotates through: the ALERT_MAX most serious. """
+        return self._alert_groups(feats, now, tz)[:ALERT_MAX]
+
+    @staticmethod
+    def _open_ended(prop):
+        """ Whether NWS says the hazard has no end yet: no `ends`, and a VTEC
+        whose ending time is all zeros ("until further notice"; river flood
+        warnings, usually). Then `expires` is only when the message goes stale.
+        A product without a VTEC (Air Quality Alert, Special Weather Statement)
+        carries no `ends` either, and its `expires` is the end it states. """
+        if prop.get('ends'):
+            return False
+        vtec = (prop.get('parameters') or {}).get('VTEC') if isinstance(prop.get('parameters'), dict) else None
+        vtec = [vtec] if isinstance(vtec, str) else vtec or ()
+        return any(isinstance(v, str) and '-000000T0000Z' in v for v in vtec)
 
     @classmethod
     def _alert_spans(cls, feats, now, tz, style):
@@ -1420,6 +1517,11 @@ class AlmanacEmitter:
                     break
             if response is None:
                 return held()
+            if response is self._hist_key and self._hist_intact:
+                # The very payload this record was read from: no observation has
+                # arrived since, so the station is silent, not the record in
+                # doubt. The morning stays; observed() shows the outage as a gap.
+                return self._hist
             if response is self._hist_key or (self._hist is not None and now - self._hist_at < HISTORY_REFRESH_SEC):
                 return held()
             rows = (response.json() or {}).get('obs')
@@ -1431,12 +1533,14 @@ class AlmanacEmitter:
             self._hist = {'rows': rows, 'nc_rain': bool(int(_cfg(config, 'System', 'nc_rain') or 0)),
                           'stamp': [len(rows), last]}
             self._hist_key, self._hist_at, self._hist_warned = response, now, False
+            self._hist_intact = True
         except Exception as error:                                       # noqa: BLE001
             if not self._hist_warned:
                 Logger.warning(f'almanac_emit: station history unavailable - {error}')
                 self._hist_warned = True
             if response is not None:       # a bad payload is read once, not on every tick until the next one
                 self._hist_key, self._hist_at = response, now
+                self._hist_intact = False
             return held()
         return self._hist
 
@@ -1592,9 +1696,11 @@ class AlmanacEmitter:
         temp_unit = _temp_unit(_idx(Obs.get('outTemp'), 1))
         rain_raw_mm = _num(_idx(Obs.get('RainRate'), 3))
         rain_eff_mm = self._rain_win.effective(now, rain_raw_mm)
-        fc_low, fc_high = self._today_range(
-            _num(_idx(Met.get('lowTemp'), 0)), _num(_idx(Met.get('highTemp'), 0)),
-            _num(_idx(Obs.get('outTempMin'), 0)), _num(_idx(Obs.get('outTempMax'), 0)))
+        obs_today = self._same_station_day(obs_ts, now_local, tz)
+        obs_low, obs_high = ((_num(_idx(Obs.get('outTempMin'), 0)), _num(_idx(Obs.get('outTempMax'), 0)))
+                             if obs_today else (None, None))
+        met_low, met_high = _num(_idx(Met.get('lowTemp'), 0)), _num(_idx(Met.get('highTemp'), 0))
+        fc_low, fc_high = self._today_range(met_low, met_high, obs_low, obs_high)
         # One read of each provider snapshot per tick: every field below comes
         # from the same fetch, so the payload can never mix old and new.
         aqi_snap    = self._aqi_result
@@ -1610,8 +1716,9 @@ class AlmanacEmitter:
 
         # Alerts expire between fetches, so the last-good raw features are
         # re-filtered here rather than trusted as processed at fetch time.
-        alerts = (alerts_snap.alerts if alerts_snap.features is None
-                  else self._process_alerts(alerts_snap.features, now, tz))
+        active = (alerts_snap.alerts if alerts_snap.features is None
+                  else self._alert_groups(alerts_snap.features, now, tz))
+        alerts = active[:ALERT_MAX]
 
         payload = {
             'radar': radar_payload,
@@ -1636,10 +1743,10 @@ class AlmanacEmitter:
             'feelsDesc':       self._feels_desc(_text(_idx(Obs.get('FeelsLike'), 2))),
             'tempTrendPerHr':  _num(_idx(Obs.get('outTempTrend'), 0)),
             'temp24hDelta':    _num(_idx(Obs.get('outTempDiff'), 0)),
-            'obsLow':          _num(_idx(Obs.get('outTempMin'), 0)),
-            'obsLowTime':      _clock_case(_text(_idx(Obs.get('outTempMin'), 2))),
-            'obsHigh':         _num(_idx(Obs.get('outTempMax'), 0)),
-            'obsHighTime':     _clock_case(_text(_idx(Obs.get('outTempMax'), 2))),
+            'obsLow':          obs_low,
+            'obsLowTime':      _clock_case(_text(_idx(Obs.get('outTempMin'), 2))) if obs_today else None,
+            'obsHigh':         obs_high,
+            'obsHighTime':     _clock_case(_text(_idx(Obs.get('outTempMax'), 2))) if obs_today else None,
             'fcLow':           fc_low,
             'fcHigh':          fc_high,
             'humidity':        _num(_idx(Obs.get('Humidity'), 0)),
@@ -1657,7 +1764,9 @@ class AlmanacEmitter:
             # the curve and the band can never come from different fetches. The
             # console drops points that are no longer in the future, which is
             # also what makes a stale list (wifi out) draw nothing at all.
-            'fcHourly':        list(fc_snap.hourly or ()),
+            'fcHourly':        self._hero_hourly(fc_snap.hourly, now_local, tz,
+                                                 fc_low if met_low is not None else None,
+                                                 fc_high if met_high is not None else None),
             'fcStale':         (fc_snap.ts is None) or (now - fc_snap.ts) > FC_STALE_SEC,
             'fcAgeSec':        _age_sec(fc_snap.ts, now),   # since the last SUCCESSFUL fetch
             # forecast.json (beside this file) holds the hourly day detail; this
@@ -1737,7 +1846,7 @@ class AlmanacEmitter:
 
             # Weather alerts (NWS, by station lat/lon)
             'alerts':      alerts,
-            'alertCount':  len(alerts),
+            'alertCount':  len(active),   # every active type; the strip rotates the first ALERT_MAX
             'alertsStale': (alerts_snap.ts is None) or (now - alerts_snap.ts) > ALERT_STALE_SEC,
             'alertsAgeSec': _age_sec(alerts_snap.ts, now),
             'alertsAsOf':  (_clock(datetime.fromtimestamp(alerts_snap.ts, tz), style)
@@ -1783,7 +1892,13 @@ class AlmanacEmitter:
             # governor sets the rain's frame rate from this; LAN pages ignore it
             'perf': self._system.sample(),
         }
-        payload = self._carry_forward(payload, now)
+        # The first minutes after midnight keep the closing totals (the next
+        # observation is seconds away); a station that stays silent does not get
+        # to call yesterday's figures today's.
+        if not obs_today and obs_age is not None and obs_age > OBS_ROLLOVER_GRACE_SEC:
+            for key in DAY_FIGURES:
+                payload[key] = None
+        payload = self._carry_forward(payload, now, now_local, tz)
         self.radar.tick(payload, now, tz)
         return _json_safe(payload)
 

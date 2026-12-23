@@ -178,7 +178,8 @@
     "fcHourly": [
       [
         1735735600,
-        70
+        70,
+        4.77
       ]
     ],
     "fcLow": 45.0,
@@ -247,6 +248,7 @@
       "camera": null,
       "center": null,
       "completeFrameCount": 0,
+      "engineId": "0badcafe",
       "fetchedAt": null,
       "frameCount": 0,
       "frameSpacingSec": null,

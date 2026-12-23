@@ -78,6 +78,9 @@ PAGE_BUILD_TAG = b'<meta name="almanac-build" content="">'
 _page = None  # (build, body) after _load_page(); None serves index.html from disk
 
 
+PAGE_SOURCE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'console_live.html')
+
+
 def _load_page():
     """Snapshot WEB/index.html as this process's page build. Startup only."""
     global _page
@@ -87,6 +90,17 @@ def _load_page():
     except OSError:
         _page = None  # no page to pair with: serve whatever appears, no handshake
         return None
+    try:
+        with open(PAGE_SOURCE, 'rb') as stream:
+            source = stream.read()
+    except OSError:
+        source = b''
+    if len(raw) < len(source) and source.startswith(raw):
+        # A copy cut short by a full disk. Half a page is worse than none: the
+        # markup is there and the script is not, so it shows the design's
+        # sample weather as if it were real. Serve the installed page itself.
+        print(f'serve: {WEB}/index.html is cut short (disk full?); serving the installed page', flush=True)
+        raw = source
     build = hashlib.sha256(raw).hexdigest()[:16]
     body = raw
     if raw.count(PAGE_BUILD_TAG) == 1:
@@ -247,15 +261,22 @@ def _cross_site(headers):
 
     Fetch metadata first (Chromium 76+, Firefox 90+, Safari 16.4+): only the
     page's own origin, or a user's direct navigation, may steer. Without it,
-    an Origin header must name this Host. Requests with neither are not from a
-    cross-origin page of a current browser (curl, the tests, old engines).
+    an Origin header must name this Host.
+
+    Browsers send Fetch metadata only to HTTPS and loopback addresses, and an
+    image or script GET carries no Origin, so on the LAN (plain HTTP to the
+    Pi's address) a foreign page's <img> arrives with neither. The console's
+    own poll therefore names itself (X-Almanac-Page), which a foreign page
+    cannot do without a CORS preflight this server never grants: a browser
+    with none of the three is not the console. Tools that are not browsers
+    (curl, the tests) are never driven by someone else's page.
     """
     site = headers.get('Sec-Fetch-Site')
     if site is not None:
         return site.strip().lower() not in ('same-origin', 'none')
     origin, host = headers.get('Origin'), headers.get('Host')
     if origin is None:
-        return False
+        return headers.get('X-Almanac-Page') is None and 'mozilla' in (headers.get('User-Agent') or '').lower()
     return host is None or origin.strip().lower() not in ('http://'+host.strip().lower(), 'https://'+host.strip().lower())
 
 
@@ -939,6 +960,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def setup(self):
         super().setup()
+        self.path = ''   # a malformed request line is logged and refused before the base class sets it
         # Requests are read through the deadline reader; responses keep wfile.
         self.rfile.close()
         self._reader = _DeadlineReader(self.connection)

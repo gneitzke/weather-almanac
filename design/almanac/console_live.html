@@ -204,7 +204,7 @@
   .mast-clock .ampm { font-size: 0.5em; font-weight: 700; letter-spacing: 0.10em; margin-left: 0.22em; vertical-align: 0.06em; color: var(--ink-soft); }
   .mast-flag:not(.on) { width: 0; gap: 0; overflow: hidden; }
   .mast-flag { display: inline-flex; align-items: center; gap: 6px; font-family: var(--sans);
-    font-size: 12.5px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--brass);
+    font-size: 12.5px; letter-spacing: 0.08em; white-space: nowrap; text-transform: uppercase; color: var(--brass);
     opacity: 0; transition: opacity 0.7s ease; }
   .mast-flag.on { opacity: 1; }
   .bolt-ic { fill: var(--brass); }
@@ -234,7 +234,7 @@
   .cond-note:empty { display: none; }
   .cond-note .ol-glyph { height: 12px; width: auto; flex: 0 0 auto; }
 
-  .bigtemp { margin: 4px 0 0 -5px; display: flex; align-items: flex-start; line-height: 0.86; }
+  .bigtemp { margin: 4px 0 -12px -5px; display: flex; align-items: flex-start; line-height: 0.86; }
   .bigtemp .num { font-size: 117.5px; font-weight: 800; letter-spacing: -0.028em; }
   .bigtemp .unit { font-size: 31.5px; margin: 9px 0 0 5px; }
   .feels { font-family: var(--sans); font-size: 15.5px; color: var(--ink-soft); margin: 5px 0 0 1px; letter-spacing: 0.02em; }
@@ -306,6 +306,8 @@
   #tile-bolt .p-value .u, #tile-bolt .p-sub { white-space: nowrap; }
   #tile-bolt .p-col.snug .ledger { margin-top: 8px; }
   #tile-bolt .lrow { padding: 0; }
+  #tile-bolt .lrow .k { letter-spacing: 0.02em; }      /* "LAST 3 HRS 1284" fits beside the rings */
+  #tile-bolt .lrow .dots { margin: 0 4px; }
   #tile-bolt .p-body { gap: 10px; }
   #minirings { width: 104px; height: 104px; }
   #panel-dyn .tile.hidden { opacity: 0; pointer-events: none; }
@@ -690,7 +692,10 @@
      ~15px short. Size the ledger to its widest row: every row shares that
      width, the values end on one right edge and the shorter rows' leaders
      stretch to meet them. */
-  .panel:nth-child(1) .ledger { width: max-content; min-width: 100%; }
+  .panel:nth-child(1) .ledger { min-width: 100%; }
+  /* the unit is printed once, beside the speed above: repeated on every row it
+     pushed the values past the column, and over the divider in a gale */
+  .panel:nth-child(1) .lrow .dots { margin: 0 5px; }
   /* compass + heading stacked; direction reads directly under the dial */
   .wind-rose  { display: flex; flex-direction: column; align-items: center; flex: none; }
   .wind-head  { text-align: center; margin-top: -1px; white-space: nowrap; }
@@ -1024,13 +1029,8 @@
   .bulletin { position: relative; width: 560px; border: 1px solid var(--rule); padding: 26px 44px 24px; text-align: center; }
   .bulletin::before { content: ""; position: absolute; inset: 4px; border: 1px solid var(--rule-faint); pointer-events: none; }
   .bul-cap { font-family: var(--sans); font-size: 9.5px; letter-spacing: 0.26em; text-transform: uppercase; color: var(--ink-soft); }
-  .bul-code { font-size: 48.5px; letter-spacing: 0.14em; margin-top: 10px; }
-  .bul-issued { font-family: var(--sans); font-size: 9.5px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--ink-soft); margin-top: 6px; }
   .bul-rule { width: 64px; margin: 14px auto; border-bottom: 1px solid var(--rule); }
   .bul-text { font-size: 20px; line-height: 1.5; max-width: 430px; margin: 0 auto; }
-  .bul-inputs { display: flex; justify-content: center; gap: 36px; margin-top: 18px; }
-  .bul-inputs .fx { flex: none; text-align: center; }
-  .bul-inputs .fx + .fx { border-left: 1px solid var(--rule-faint); padding-left: 36px; }
 
   /* ———— Footer tab bar ———— */
   /* tab bar hidden by default (no working touch); ?tabs=1 restores it */
@@ -1260,6 +1260,7 @@
     align-content: center;
   }
   :root[data-tabs="on"] .baro .p-sub {
+    white-space: nowrap;
     font-size: 13.5px; margin-top: 0; align-self: center;
   }
   :root[data-tabs="on"] #barobar,
@@ -1416,9 +1417,9 @@
           <div class="p-col snug">
             <div class="p-value"><span class="n wind-spd" data-k="windSpd">0.9</span><span class="u" data-k="windUnit">mph</span></div>
             <div class="ledger">
-              <div class="lrow"><span class="k">Average</span><span class="dots"></span><span class="v"><span data-k="windAvg">0.1</span> <small data-k="windUnit">mph</small></span></div>
-              <div class="lrow"><span class="k">Gust</span><span class="dots"></span><span class="v"><span data-k="windGust">2.9</span> <small data-k="windUnit">mph</small></span></div>
-              <div class="lrow"><span class="k">Max</span><span class="dots"></span><span class="v"><span data-k="windMax">4.3</span> <small data-k="windUnit">mph</small></span></div>
+              <div class="lrow"><span class="k">Average</span><span class="dots"></span><span class="v"><span data-k="windAvg">0.1</span></span></div>
+              <div class="lrow"><span class="k">Gust</span><span class="dots"></span><span class="v"><span data-k="windGust">2.9</span></span></div>
+              <div class="lrow"><span class="k">Max</span><span class="dots"></span><span class="v"><span data-k="windMax">4.3</span></span></div>
             </div>
           </div>
         </div>
@@ -1429,7 +1430,7 @@
         <div class="p-head"><span class="p-title">Barometer</span><span class="p-status" data-k="slpTrendDesc">Rising</span></div>
         <div class="p-col">
           <div class="p-value"><span class="n" data-k="slp">1022.1</span><span class="u" data-k="slpUnit">mb</span></div>
-          <div class="p-sub"><span class="up-w" id="baro-arrow">↑</span> <span data-k="slpTrendDesc">Rising</span> <span id="baro-rate"><span data-k="slpTrendPerHr">0.4</span> <span data-k="slpUnit">mb</span>/hr</span></div>
+          <div class="p-sub"><span class="up-w" id="baro-arrow">↑</span> <span id="baro-rate"><span data-k="slpTrendPerHr">0.4</span> <span data-k="slpUnit">mb</span>/hr</span></div>
           <svg id="barobar" viewBox="0 0 250 48" preserveAspectRatio="xMidYMid meet"></svg>
           <svg id="barograph" viewBox="0 0 250 42" preserveAspectRatio="xMidYMid meet"></svg>
           <div class="ledger">
@@ -1586,15 +1587,8 @@
     <div class="sc-body">
       <div class="bulletin">
         <div class="bul-cap">Forecast Bulletin</div>
-        <div class="bul-code" id="sager-code">G · 2 · 3 · D</div>
-        <div class="bul-issued">From pressure, wind &amp; sky at <span data-k="time">09:06</span></div>
         <div class="bul-rule"></div>
         <div class="bul-text" data-k="sagerText">Fair, little temperature change. Wind south-southwest, backing. Precipitation unlikely in the next 12 hours.</div>
-        <div class="bul-inputs">
-          <div class="fx"><div class="k">Pressure</div><div class="v" id="sager-pressure">1022.1 <small>rising</small></div></div>
-          <div class="fx"><div class="k">Wind</div><div class="v" id="sager-wind">SSW <small>backing</small></div></div>
-          <div class="fx"><div class="k">Sky</div><div class="v" data-k="sagerSky">Clear</div></div>
-        </div>
       </div>
     </div>
   </main>
@@ -1717,6 +1711,7 @@
     document.querySelector(".page").dataset.screen = id;
     var ol = $("outlook");
     if (ol) ol.style.display = id === "s-obs" ? "" : "none";
+    if (id === "s-obs" && typeof snapOutlook === "function") snapOutlook();   /* it may have been rebuilt while hidden */
     document.querySelectorAll(".screen").forEach(function (m) {
       m.classList.toggle("active", m.id === id);
     });
@@ -2565,7 +2560,7 @@
     moonrise: String, moonset: String, nextFull: String, nextNew: String,
     lightningRate: function (v) { return v.toFixed(1) + "/min"; },
     lightning3hr: r0, lightningToday: r0, lightningLast: String,
-    sagerSky: String, sagerIssued: String
+    sagerIssued: String
   };
 
   /* live values that change often — count up/down between updates instead of
@@ -2587,6 +2582,7 @@
       if (node._num !== to) return;                   // a newer update took over
       node.textContent = (t < 1) ? fmt(from + delta * e) : fmt(to);
       if (t < 1) requestAnimationFrame(step);
+      else if (node._fitKey) fitFigure(node);         // counted down to a narrower figure: full size again
     });
   }
 
@@ -2657,6 +2653,10 @@
     $("baro-arrow").textContent = !td ? "" : (td.indexOf("ris") >= 0 ? "↑" : td.indexOf("fall") >= 0 ? "↓" : "→");
     $("baro-rate").hidden = !isNum(data.slpTrendPerHr);   /* "Steady — mb/hr" is worse than "Steady" */
 
+    fitFigure(document.querySelector(".bigtemp .num"));
+    fitFigure(document.querySelector(".wind-spd"));
+    fitFigure(document.querySelector('#tile-rain .p-value .n'));
+
     /* tomorrow hint: lead with tomorrow's own band glyph so the line reads as
        forecast, not as a caption on the big temperature beneath it */
     var note = document.querySelector(".cond-note");
@@ -2676,22 +2676,9 @@
         : DASH;
     }
     hmMarkers("sun-tillset", data.tillSunset);
-
-    /* Sager code "G·2·3·D" -> spaced */
-    var sc = data.sagerCode;
-    $("sager-code").textContent = (typeof sc === "string" && sc.length) ? sc.replace(/·/g, " · ") : DASH;
-
-    /* Sager inputs — first token big, remainder small */
-    $("sager-pressure").innerHTML = splitFirst(data.sagerPressure);
-    $("sager-wind").innerHTML = splitFirst(data.sagerWind);
   }
   function escapeHtml(s) {
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  }
-  function splitFirst(s) {
-    if (typeof s !== "string" || !s.length) return DASH;
-    var i = s.indexOf(" ");
-    return i > 0 ? escapeHtml(s.slice(0, i)) + " <small>" + escapeHtml(s.slice(i + 1)) + "</small>" : escapeHtml(s);
   }
 
   /* ════════════════════════════════════════════════════════════
@@ -2852,7 +2839,6 @@
     } else { mk.style.opacity = "0"; }
 
     renderSun(data);
-    renderSpark(data);
     renderMoon(data);
     renderBarograph(data);
     renderOutlook(data);
@@ -2956,7 +2942,7 @@
       var today = (d.today !== undefined) ? !!d.today : (i === 0), nowDot = "";
       if (today && isNum(data.temp)) {   /* observed temp rides today's bar */
         var t = clamp((data.temp - lo) / span * 100, 0, 100);
-        nowDot = '<span class="now" style="left:calc(' + t.toFixed(1) + '% - 4px)"></span>';
+        nowDot = '<span class="now" data-p="' + t.toFixed(1) + '" style="left:calc(' + t.toFixed(1) + '% - 4px)"></span>';
       }
       var pp = (isNum(d.pp) && d.pp >= 20) ? '<span class="pp">' + Math.round(d.pp) + '%</span>' : "";
       /* the amount, in the station's own precipitation unit. Below what the
@@ -2979,27 +2965,33 @@
             + '>'
             +   '<div class="od-day">' + (today ? "TODAY" : d.day) + '</div>'
             +   '<div class="od-hi">' + d.hi + '<span class="dg">\u00B0</span>' + _olIcon(_olKind(d.code, d.gust, d.phase)) + '</div>'
-            +   '<div class="od-bar"><span class="fill" style="left:' + L + '%;right:' + R + '%"></span>' + nowDot + '</div>'
+            +   '<div class="od-bar"><span class="fill" data-l="' + L + '" data-r="' + R + '" style="left:' + L + '%;right:' + R + '%"></span>' + nowDot + '</div>'
             +   '<div class="od-lo">' + d.lo + '\u00B0' + pp + qpf + '</div>'
             + '</div>';
     });
     row.innerHTML = html;
     band.hidden = false;
     ddSyncBand();                      /* the lit day survives the rebuild */
+    snapOutlook();
+  }
+  /* Pixel positions for the bars, always worked out from the percentages kept
+     on the elements. A strip rebuilt while another tab is open has no width;
+     it keeps its percentages (correct, just not pixel-crisp) and activate()
+     snaps it when it shows. */
+  function snapOutlook() {
+    var row = $("ol-row");
+    if (!row) return;
     /* snap fills to whole pixels - %-positioning lands on fractions of a px
        (1% of a 146px column = 1.46px) and at 170ppi 1:1 that soft edge shows */
     row.querySelectorAll(".od-bar").forEach(function (bar) {
       var f = bar.querySelector(".fill");
       if (!f) return;
       var w = bar.clientWidth;
-      var L = Math.round(parseFloat(f.style.left) / 100 * w);
-      var R = Math.round(parseFloat(f.style.right) / 100 * w);
-      f.style.left = L + "px"; f.style.right = R + "px";
+      if (!w) return;
+      f.style.left = Math.round(+f.dataset.l / 100 * w) + "px";
+      f.style.right = Math.round(+f.dataset.r / 100 * w) + "px";
       var dot = bar.querySelector(".now");
-      if (dot) {
-        var pct = parseFloat((dot.style.left.match(/([\d.]+)%/) || [])[1]);
-        if (!isNaN(pct)) dot.style.left = (Math.round(pct / 100 * w) - 4) + "px";
-      }
+      if (dot) dot.style.left = (Math.round(+dot.dataset.p / 100 * w) - 4) + "px";
     });
   }
 
@@ -3674,11 +3666,50 @@
     }
     return d;
   }
+  /* A headline figure never leaves its column. The sizes are set for the usual
+     case (two digits and a decimal); a 108.4 km/h gust or 112.4 mm of rain is
+     wider, so step the figure down just enough. Measured only when the text or
+     the column changes. */
+  function fitFigure(n) {
+    var row = n && n.parentElement;
+    if (!row || !row.clientWidth) return;                 /* hidden screen: next payload */
+    /* a counting figure is measured at the wider of what shows and what it is
+       counting to, so it never overruns on the way up */
+    var shown = n.textContent, k = n.dataset.k, to = typeof n._num === "number" ? (FMT[k] || String)(n._num) : shown;
+    var wide = to.length > shown.length ? to : shown;
+    var unit = row.lastElementChild === n ? "" : row.lastElementChild.textContent;
+    var key = wide + "|" + unit + "|" + row.clientWidth;
+    if (n._fitKey === key) return;
+    n._fitKey = key;
+    n.textContent = wide;
+    n.style.fontSize = "";
+    var over = row.scrollWidth - row.clientWidth;
+    if (over > 0) {
+      var w = n.getBoundingClientRect().width, size = parseFloat(getComputedStyle(n).fontSize);
+      n.style.fontSize = Math.floor(size * Math.max(0.55, (w - over) / w)) + "px";
+    }
+    n.textContent = shown;
+  }
   function renderSpark(data) {
     var g = $("spark-dyn");
     while (g.firstChild) g.removeChild(g.firstChild);
 
-    var W = 350, base = 88, yTop = 20, yBot = 84;
+    /* The hero hands the chart whatever height its text leaves (a second
+       forecast line or an alert strip takes 20-30 px). Redraw for that height
+       instead of letting the viewBox scale: scaling shrank the labels to 8 px
+       and pulled the curve in from both sides. Hidden screens measure 0 and
+       keep the last height. */
+    var W = 350, svgEl = g.ownerSVGElement || null;
+    var H = Math.round(clamp((svgEl && svgEl.clientHeight) || renderSpark.H || 104, 60, 104));
+    if (svgEl && H !== renderSpark.H) {
+      renderSpark.H = H;
+      svgEl.setAttribute("viewBox", "0 0 " + W + " " + H);
+      svgEl.querySelectorAll(".spark-base, .spark-tick").forEach(function (l) {
+        l.setAttribute("y1", H - 16);
+        l.setAttribute("y2", l.classList.contains("spark-base") ? H - 16 : H - 11);
+      });
+    }
+    var base = H - 16, yTop = 20, yBot = H - 20, yLbl = H - 4;
     function X(hours) { return clamp(hours / 24, 0, 1) * W; }
 
     var nowH = hm(data.time);
@@ -3686,7 +3717,10 @@
 
     /* forecast trajectory: the emitter's REAL hourly temperatures, clipped to
        the rest of today. fcHourly is [[epoch_s, temp], ...]; the x-axis is
-       hours of the station-local day, so each point needs its local hour.
+       hours of the station-local day, so each point needs its local hour: the
+       emitter sends it as the third value (24 = the closing midnight), because
+       elapsed time is an hour off the clock after a daylight-saving change.
+       Older payloads carry two values; for them the hour is worked out below.
        ANCHOR: the emitter's dayStartTs (station-local midnight, exact to the
        second). Fallback for an older payload: ts - nowH*3600, which only knows
        the minute and so prints exact hours as :59. (obsTs is deliberately not
@@ -3698,7 +3732,7 @@
       for (var i = 0; i < data.fcHourly.length; i++) {
         var p = data.fcHourly[i];
         if (!p || !isNum(p[0]) || !isNum(p[1])) continue;
-        var ph = (p[0] - midnight) / 3600;
+        var ph = isNum(p[2]) ? p[2] : (p[0] - midnight) / 3600;
         if (ph < 0 || ph > 24) continue;                   /* today only */
         fcAll.push({ h: ph, T: p[1] });
       }
@@ -3724,10 +3758,12 @@
        the correction into a near-vertical step; the label truth gate handles it. */
     var blendH = BLEND_H;
     for (var bi = 1; bi < fcAll.length - 1; bi++) {
-      var bp = fcAll[bi];
+      var bp = fcAll[bi], bn = bi + 1;
       if (bp.h <= nowH) continue;
-      if ((bp.T > fcAll[bi - 1].T && bp.T > fcAll[bi + 1].T) ||
-          (bp.T < fcAll[bi - 1].T && bp.T < fcAll[bi + 1].T)) {
+      /* a flat top (hours held at the day's printed high) turns where it starts */
+      while (bn < fcAll.length - 1 && fcAll[bn].T === bp.T) bn++;
+      if ((bp.T > fcAll[bi - 1].T && bp.T > fcAll[bn].T) ||
+          (bp.T < fcAll[bi - 1].T && bp.T < fcAll[bn].T)) {
         blendH = Math.min(BLEND_H, Math.max(BLEND_MIN, bp.h - nowH));
         break;
       }
@@ -3851,7 +3887,7 @@
         var lx = ox, la = "middle";
         if (ox < 62) { lx = 1; la = "start"; }
         else if (ox > 288) { lx = 349; la = "end"; }
-        lbl(lx, 100, la, o.T.toFixed(1) + "° · " + (data.obsLowTime || ""));
+        lbl(lx, yLbl, la, o.T.toFixed(1) + "° · " + (data.obsLowTime || ""));
       } else {
         /* up and to the left of the peak; a peak near the left edge (a day
            that has only cooled since midnight) would push the whole label off
@@ -3887,7 +3923,7 @@
       var ox = X(o.h), x = ox, a = "middle";
       if (ox > 320) { x = 349; a = "end"; }
       else if (ox < 30) { x = 1; a = "start"; }
-      var t = lbl(x, above ? Y(o.T) - 6 : 100, a, Math.round(o.T) + "° · " + fcClock(o.h));
+      var t = lbl(x, above ? Y(o.T) - 6 : yLbl, a, Math.round(o.T) + "° · " + fcClock(o.h));
       if (collides(t)) drop(t);              /* the observed fact keeps the space */
     }
     /* Judge from the DRAWN start (the sensor when available), and print only
@@ -4130,6 +4166,7 @@
   var _alertIdx   = 0;   /* which alert is currently on screen */
   var _alertTimer = null; /* setInterval handle for rotation */
   var _alertFadeTimer = null; /* setTimeout handle for the mid-rotation opacity fade */
+  var _alertTotal = 0;     /* every active type (alertCount); the list holds the most serious three */
   var _alertStale = false;
   var _alertsAsOf = "";
 
@@ -4149,13 +4186,13 @@
     var detail = [a.short, a.areaShort].filter(Boolean).join(" · ");
     $("al-detail").textContent = detail;
     $("al-sep").style.display = detail ? "" : "none";
-    var more = _alertList.length - 1, moreEl = $("al-more");
+    var more = Math.max(_alertList.length, _alertTotal) - 1, moreEl = $("al-more");
     if (more > 0) { moreEl.textContent = "+" + more + " more"; moreEl.hidden = false; }
     else { moreEl.hidden = true; }
     strip.classList.toggle("stale", _alertStale);
     $("al-until").textContent = _alertStale
       ? ("as of " + (_alertsAsOf || "—"))
-      : (a.untilText ? ("until " + a.untilText) : "");
+      : (a.whenText || (a.untilText ? "until " + a.untilText : ""));
   }
 
   function _stepAlert() {
@@ -4178,6 +4215,7 @@
     var strip  = $("alert-strip");
     var alerts = (data.alerts && data.alerts.length) ? data.alerts : [];
     _alertStale = !!data.alertsStale;
+    _alertTotal = isNum(data.alertCount) ? data.alertCount : 0;
     _alertsAsOf = data.alertsAsOf || "";
 
     if (!alerts.length) {
@@ -5269,7 +5307,10 @@
     if(starting){if(radarView.data||radarView.loaded.length)radarRelease();radarView.data=null;radarStartingRender(r);return;}
 
     radarView.payloadTs=d.ts;radarView.refresh=r.refresh||{state:'idle'};
-    if(radarView.data?.intent?.seq&&r.intent?.seq<radarView.data.intent.seq)return;
+    // Older camera than the one shown: a late reply, but only within one engine
+    // run. After a reboot the sequence starts over, and a page that slept
+    // through it would otherwise refuse every new scan until reloaded.
+    if(radarView.data?.intent?.seq&&radarView.data.engineId===r.engineId&&r.intent?.seq<radarView.data.intent.seq)return;
     var old=radarView.data,changed=old&&(old.sourceId!==r.sourceId||old.siteId!==r.siteId||(old.tiles?.variant??false)!==(r.tiles?.variant??false)||old.tiles?.revision!==r.tiles?.revision||JSON.stringify(old.center)!==JSON.stringify(r.center));
     if(old&&!changed&&r.observedTs&&old.observedTs>r.observedTs){old.ageSec=Math.max(old.ageSec||0,d.ts-old.observedTs);old.stale=old.ageSec>=old.staleSec;radarState();return;}
     if(radarView.pendingSource&&changed&&JSON.stringify(old.center)===JSON.stringify(r.center)&&r.tiles?.frames?.length){radarStageSource(r,d.ts);return;}
@@ -5434,11 +5475,21 @@
     }
   }
 
+  /* The chart is drawn for the height it has. That changes without new data
+     too (fonts arriving, the alert strip, a tab shown again), so it watches. */
+  if (typeof ResizeObserver === "function") (function (svg) {
+    new ResizeObserver(function () {
+      var h = Math.round(clamp(svg.clientHeight, 60, 104));
+      if (svg.clientHeight && lastData && h !== renderSpark.H) renderSpark(lastData);
+    }).observe(svg);
+  })($("spark-dyn").ownerSVGElement);
+
   function render(data) {
     lastData = data;
     renderText(data);
     renderDerived(data);
     renderAlerts(data);
+    renderSpark(data);        /* last: it fills the height the outlook band and the alert strip leave */
     renderGauges(data);
     renderAir(data);
     renderSky(data);
@@ -5522,7 +5573,8 @@
     var ctl  = (typeof AbortController === "function") ? new AbortController() : null;
     pollController=ctl;
     var kill = setTimeout(function () { if (ctl) ctl.abort(); }, FETCH_MS);
-    var opts = { cache: "no-store" };
+    /* names this page to the server: a foreign page on the LAN cannot send it */
+    var opts = { cache: "no-store", headers: { "X-Almanac-Page": "1" } };
     if (ctl) opts.signal = ctl.signal;
     /* the ack is consumed HERE: it vouches for the previous frame only, and a
        failed request after it must not re-send it */

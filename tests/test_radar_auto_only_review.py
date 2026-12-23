@@ -125,7 +125,7 @@ def test_the_launcher_restarts_the_server_with_the_page_it_copies():
     copies the page, then starts a server that snapshots it."""
     script = Path('design/almanac/kiosk/almanac-kiosk.sh').read_text()
     kill = script.index('pkill -f "kiosk/serve.py"')
-    copy = script.index('cp -f "$APP/design/almanac/console_live.html" "$WEB/index.html"')
+    copy = script.index('mv -f "$WEB/index.html.new" "$WEB/index.html"')
     start = script.index('\nlaunch_server\n')
     assert kill < copy < start
 

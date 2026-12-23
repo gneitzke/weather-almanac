@@ -421,6 +421,8 @@ def test_a_trickled_body_hits_one_fetch_deadline(make_emitter, origin, monkeypat
 def test_the_fetch_uses_one_deadline_bounded_transport(make_emitter, monkeypatch):
     calls = []
     class Session:
+        def begin_pass(self):
+            pass
         def open(self, req, timeout):
             calls.append(timeout)
             raise TimeoutError('radar request exceeded deadline')

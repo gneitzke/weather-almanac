@@ -36,6 +36,7 @@ VERSION = 1
 # WMO weather codes
 SNOW_CODES = frozenset((71, 72, 73, 74, 75, 76, 77, 85, 86))
 FREEZING_CODES = frozenset((56, 57, 66, 67))
+SNOW_MAX_F, SNOW_MAX_C = 34.0, 1.0      # snow reaches the ground at or below this (AlmanacEmitter._snowify_status)
 STORM_MIN = 95
 
 WINDY_GUST_KMH = 45     # the band's own threshold (AlmanacEmitter.WINDY_GUST_KMH): a wind story
@@ -568,9 +569,12 @@ def observed(history, start, end, now, tz, style, units):
     return {'intv': intv, 'temps': temps, 'gaps': merged, 'last': int(rows[-1][ST_TIME]), 'peak': peak}
 
 
-def past_words(obs, tz, style, units):
+def past_words(obs, tz, style, units, snowed=False):
     """ What the record shows, in the same plain words as the forecast: only
-    hours on the record speak, and a gap is named rather than read as dry. """
+    hours on the record speak, and a gap is named rather than read as dry.
+    snowed: it was freezing with snow forecast in hours already past. The
+    Tempest's rain sensor feels drops and cannot register snow, so its zero is
+    then no evidence of a dry day (the main screen's "Snow Likely" rule). """
     floor = PRECIP_FLOOR[units['precip']]
     recorded = [h for h in obs['intv'] if h[1] is not None]
     if not recorded:
@@ -579,7 +583,9 @@ def past_words(obs, tz, style, units):
     spells = _spells(wet)
     current = obs['intv'][-1][0]
     big_gaps = [g for g in obs['gaps'] if g[1] - g[0] >= 3600]
-    if not wet:
+    if not wet and snowed:
+        words = 'No rain so far, but the gauge cannot feel snow'
+    elif not wet:
         words = 'Dry so far' if not big_gaps else 'No rain recorded so far'
     elif len(spells) > 1:
         words = 'Rain on and off so far'
@@ -776,7 +782,11 @@ def story(row, hours, sun, tz, style, units, now=None, history=None):
     lede = '. '.join(sentences) + '.'
     obs = observed(history, start, end, now, tz, style, units) if today else None
     if obs:
-        said = past_words(obs, tz, style, units)
+        freezing = SNOW_MAX_F if units.get('temp') == 'F' else SNOW_MAX_C
+        snowed = any(h[0] <= now and h[1] is not None and h[1] <= freezing
+                     and ((h[7] is not None and int(h[7]) in SNOW_CODES) or (snow_water(h) or 0) >= floor)
+                     for h in intv)
+        said = past_words(obs, tz, style, units, snowed)
         if said:
             lede = said + '. ' + lede
 

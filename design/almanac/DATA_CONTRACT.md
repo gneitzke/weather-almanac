@@ -30,6 +30,10 @@ the HTML shows an em-dash for null. Emitter converts from the app's
   "feelsLike": 64, "feelsDesc": "Warm",   // Obs['FeelsLike'][0],[2] with the core's "Feeling " prefix dropped
   "tempTrendPerHr": 4.6,            // Obs['outTempTrend'][0]  (+ = rising)
   "temp24hDelta": 4.9,             // vs this time yesterday (+ = warmer); null if unknown
+  // Daily figures (obsLow/obsHigh, rainToday, windMax, lightningToday, peakSun,
+  // and rainYest) are null when the newest observation is from an earlier
+  // station day: the core rolls them over only when an observation arrives.
+  // The totals get 5 minutes' grace after midnight; the extremes none.
   "obsLow": 49.8,  "obsLowTime": "06:15",   // Obs['outTempMin'][0],[2]
   "obsHigh": 64.8, "obsHighTime": "08:04",  // Obs['outTempMax'][0],[2]
   "fcLow": 49.8, "fcHigh": 82,      // today low/high: Met[...] lowTemp/highTemp, widened to the observed
@@ -91,14 +95,18 @@ the HTML shows an em-dash for null. Emitter converts from the app's
   "fcDaily": [{"day": "SAT", "date": "2026-08-29", "today": true, "hi": 64, "lo": 54, "code": 95, "pp": 95, "qpf": 0.34, "gust": 38, "phase": "rain"}],
   // Hourly forecast temperature (Open-Meteo, the SAME fetch as fcDaily), from
   // the current station-local hour through the end of tomorrow — 48 points at
-  // most. Each point is [epoch SECONDS, temp]; the temp is in tempUnit (the
-  // request asks for the console's own unit) to 1 decimal. [] when unknown.
+  // most. Each point is [epoch SECONDS, temp, wall]; the temp is in tempUnit
+  // (the request asks for the console's own unit) to 1 decimal. [] when unknown.
+  // wall is the station's clock hour counted from today's midnight (24 = the
+  // closing one, 30 = tomorrow 6 AM): the curve's axis is the clock, and on a
+  // daylight-saving day elapsed time is an hour off it. Today's temps are held
+  // inside fcLow/fcHigh, as the day plate's are: those come from WeatherFlow,
+  // these from Open-Meteo, and the curve must not pass the HIGH printed on it.
   // This is what the hero's day-curve draws its dotted future segment through,
   // and the ONLY thing it may draw there: with [] the curve stops at now and
   // the forecast low/high stay text, because nothing in the payload says WHEN
-  // they happen. The console maps each epoch onto the local day using ts and
-  // time, so points from a stale fetch fall outside today and drop out.
-  "fcHourly": [[1756400000, 71.2], [1756403600, 73.4]],
+  // they happen. Points outside 0..24 are not today, so points from a stale fetch fall outside today and drop out.
+  "fcHourly": [[1756400000, 71.2, 9], [1756403600, 73.4, 10]],
   "fcStale": false,   // true when no successful forecast fetch in 24 h; the console hides the band
   "fcAgeSec": 1800,   // seconds since the last SUCCESSFUL forecast fetch (null = never)
   "fcDetailRev": "1796066000-2026113010-3fa2b9c1",  // names the forecast.json written from THIS
@@ -148,9 +156,11 @@ the HTML shows an em-dash for null. Emitter converts from the app's
       "priority": 2,          // level int (4 = warning, highest)
       "short": "Wildfire smoke", "areaShort": "King, Kitsap, Pierce +2",
       "onset": 1754251380, "until": 1754438400, "untilText": "Wed 5 PM",
+      "whenText": "until Wed 5 PM",   // the phrase the strip prints; "Fri 6 AM to 10 PM" before it begins,
+                          // "until further notice" when its VTEC has no end
       "headline": "Air Quality Alert issued August 3 …" }
   ],
-  "alertCount": 1,            // distinct types; the HTML shows "+N more" = count-1
+  "alertCount": 1,            // every active distinct type, before the cap of 3; "+N more" = count-1
   "alertsStale": false, "alertsAsOf": "13:52",   // last successful fetch; stale after 1 h
   "alertsAgeSec": 300,
   // The same alerts for the day-detail plate, each with the window it covers
@@ -278,7 +288,9 @@ are 23 or 25 hours.
 }
 ```
 
-**Today's record.** On today's entry, `obs` is what the station recorded from
+**Today's record.** (Since 2026-12-23 a station outage no longer drops it: while the
+parser still holds the very payload the record was read from, no observation has
+arrived, so the record stays and the outage shows as a gap.) On today's entry, `obs` is what the station recorded from
 midnight to now (null when there is none), read from the core's cached REST
 history `app.obsParser.api_data[<Tempest>]['24Hrs']` (`weatherflow_api.last_24h`:
 the 24 h ending at the latest `obs_st`, re-fetched by the parser with every
@@ -318,7 +330,8 @@ own convention. Its figures are the main screen's own, live from `wx.json`:
 `rainToday` ("so far"), `windMax` (the peak gust; the record's time is shown
 only while `obs.peak.value` equals it), and `obsHigh`/`obsLow` with their times.
 The sentence leads with what the record shows ("Rain from 5 to 11 AM, windy in
-the morning", "Dry so far", "No rain recorded so far" when a gap of an hour or
+the morning", "Dry so far", "No rain so far, but the gauge cannot feel snow" when it was
+freezing with snow forecast in hours already past, "No rain recorded so far" when a gap of an hour or
 more could hide some, "No station record 2 to 4 AM") and follows with the
 forecast for the rest of today.
 
@@ -349,10 +362,11 @@ has no end), the most severe one tinting those hours behind the wind and rain.
 Two chips at most, then "+N more"; three rails at most. They show with or
 without the hourly forecast, and dim with "as of …" when `alertsStale`.
 
-`alertSpans` is built beside the strip's `alerts`, which are unchanged: that
-list collapses identical event names to the soonest end and caps at three (two
-Wind Advisories on different days became one) and reads `ends or expires` as
-the end. Here the times mean what the NWS CAP v1.2 guide says they mean:
+`alertSpans` is built beside the strip's `alerts`: that list collapses
+identical event names to the soonest end and caps at three (two Wind Advisories
+on different days became one). Since 2026-12-23 it drops Cancel and non-Actual
+messages too, and says "until further notice" when the VTEC has no end; a
+product without a VTEC (Air Quality Alert) still ends at its `expires` there. Here the times mean what the NWS CAP v1.2 guide says they mean:
 `onset` is the hazard's expected start (absent only with urgency Past); `ends`
 is NWS `eventEndingTime`, the expected end, absent for alerts "in effect until
 further notice" (then `end` is null and the text says so); `effective` equals
@@ -559,8 +573,10 @@ waiting up to 15 minutes.
   Last-Modified, and still answers a matching If-None-Match with 200 and the
   full body, so today every poll is a full (event-filtered) download.
 - **Freshness and failure.** A failed fetch keeps the last good items.
-  Retries back off 2, 4, 8, 16 minutes, then every 30 minutes, whatever the
-  cadence; `Retry-After` is honoured within that 30-minute ceiling. `stale` is
+  When the server is at fault, retries back off 2, 4, 8, 16 minutes, then every
+  30 minutes, whatever the cadence. When our own network is down (no DNS, no
+  route: `failure_class` "local") they repeat every 60 s, so warnings are back
+  within a minute of the link (2026-12-23); `Retry-After` is honoured within that 30-minute ceiling. `stale` is
   true before the first answer and from `staleAt` on. A failed refresh does
   not make the data stale: it sets `refreshFailedAt` (UTC epoch seconds of the
   latest failed attempt since the last success; null once any fetch succeeds,
@@ -983,7 +999,9 @@ A LAN browser on the Radar tab counts as viewing, like the panel, and gets the
 - **Admission.** The same gate as every control side effect: a controller
   address (loopback or private network, never a default gateway, so a forwarded
   port cannot pose as a LAN viewer), same-origin (`Sec-Fetch-Site`, else
-  `Origin` vs `Host`), and the per-peer token bucket.
+  `Origin` vs `Host`, else, for a browser, the `X-Almanac-Page` header the
+  console's poll sends: over plain HTTP on the LAN a foreign `<img>` carries
+  neither of the first two), and the per-peer token bucket.
 - **Ordering.** Each LAN page is its own `viewSession`, ordered by its own
   `viewSeq`; a delayed report cannot resurrect a view the page already left.
   The panel keeps its single-owner `_view_transaction`; LAN pages never take

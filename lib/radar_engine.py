@@ -1057,6 +1057,9 @@ class RadarEngine:
         self._latency = {}      # site -> dict(checked, stamps, samples): publication latency evidence
         self._warnings = nws_warnings.Tracker()  # NWS storm-based warning polygons for the radar map
         self._warnings_seen = frozenset()        # ids already known to cover the station (strip refresh)
+        # Names this run of the engine. intent.seq only orders payloads of one
+        # run: the camera record lives in /tmp, so a reboot starts it over.
+        self._engine_id = os.urandom(4).hex()
         self._warnings_session = None            # its own deadline-bounded transport (see _warnings_open)
         self._warnings_query_cache = None        # ((lat, lon), (reach, home, codes, url), home codes)
         self._discovery = DiscoverySchedule()
@@ -1185,6 +1188,7 @@ class RadarEngine:
                     nativeBudget=self._native_budget.snapshot(),
                     nativeFallback=self._native_fallback(snap),
                     starting=self._starting(snap),
+                    engineId=self._engine_id,
                     warnings=self._warnings.payload(now, self._warnings_fast(now)))
 
     def tick(self, payload, now, tz):
@@ -4811,6 +4815,10 @@ class RadarEngine:
         radar transport recomputes the remaining time before every read. """
         if self._warnings_session is None:
             self._warnings_session = RadarSession()
+        # Each fetch is its own pass. The session remembers a failed lookup
+        # until the next pass begins; without one, a single DNS failure (Wi-Fi
+        # not up yet at boot) kept the warnings off until the engine restarted.
+        self._warnings_session.begin_pass()
         return self._warnings_session.open(req, timeout=nws_warnings.FETCH_DEADLINE_SEC)
 
     def _do_warnings(self, url, reach, home=None, fast=False):
@@ -4859,5 +4867,5 @@ class RadarEngine:
                 self._refresh_alerts()
             self._warnings_seen = covering
         except Exception as error:                                        # noqa: BLE001
-            self._warnings.failed(time.time(), error)
+            self._warnings.failed(time.time(), error, local=failure_class(error) == 'local')
             self._logger.warning(f'almanac_emit: warnings fetch failed - {error}')
